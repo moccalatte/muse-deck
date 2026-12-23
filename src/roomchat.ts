@@ -1717,6 +1717,10 @@ export function playChime(id: string, ctx?: AudioLike | null): boolean {
 export function initRoomchat(getAccounts: () => Array<{ id: string; name: string; sleeping: boolean; active?: boolean }>, toast: (m: string) => void) {
   const store = loadStore();
   let members: MemberInfo[] = [];
+  // Members with an in-flight remove RPC: renderMembers must keep
+  // their buttons disabled/working across poll re-renders, or the
+  // feedback vanishes and a second remove can be submitted.
+  const memberRemoving = new Set<string>();
   let tasks: RoomTask[] = [];
   let info: RoomInfo | null = null;
   let schemaOutdated = false;
@@ -2408,6 +2412,7 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     const sig = JSON.stringify([members, entry ? entry.name : "", role(),
       entry ? Object.keys(entry.links).sort() : [], advOpen,
       entry ? seatedAccounts(entry).map((a) => [a.id, a.sleeping]) : [],
+      [...memberRemoving].sort(),
       Math.floor(Date.now() / 60000)]);
     if (sig === membersSig) return;
     membersSig = sig;
@@ -2443,22 +2448,24 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
       // Burying rename behind the closed Advanced disclosure read
       // as "no rename button" in the field.
       const actions: string[] = [];
+      const removing = memberRemoving.has(m.name);
+      const dis = removing ? " disabled" : "";
       if (!m.revoked && (ownerControls || m.name === entry.name)) {
-        actions.push(`<button class="mini-btn" type="button" data-member-action="rename" data-member="${esc(m.name)}">${esc(t("roomRenameMember"))}</button>`);
+        actions.push(`<button class="mini-btn" type="button" data-member-action="rename" data-member="${esc(m.name)}"${dis}>${esc(t("roomRenameMember"))}</button>`);
       }
       const flip = nextMemberRole(m.role);
       if (!m.revoked && ownerControls && flip && m.name !== entry.name) {
-        actions.push(`<button class="mini-btn" type="button" data-member-action="role" data-member="${esc(m.name)}">${esc(t(flip === "observer" ? "roomMakeObserver" : "roomMakeAgent"))}</button>`);
+        actions.push(`<button class="mini-btn" type="button" data-member-action="role" data-member="${esc(m.name)}"${dis}>${esc(t(flip === "observer" ? "roomMakeObserver" : "roomMakeAgent"))}</button>`);
       }
       if (advOpen && hasLink && !m.revoked) {
-        actions.push(`<button class="mini-btn" type="button" data-member-action="copy" data-member="${esc(m.name)}">${esc(t("roomCopyLink"))}</button>`);
-        actions.push(`<button class="mini-btn" type="button" data-member-action="invite-txt" data-member="${esc(m.name)}">${esc(t("roomInviteDownloadTxt"))}</button>`);
-        actions.push(`<button class="mini-btn" type="button" data-member-action="invite-env" data-member="${esc(m.name)}">${esc(t("roomInviteDownloadEnv"))}</button>`);
+        actions.push(`<button class="mini-btn" type="button" data-member-action="copy" data-member="${esc(m.name)}"${dis}>${esc(t("roomCopyLink"))}</button>`);
+        actions.push(`<button class="mini-btn" type="button" data-member-action="invite-txt" data-member="${esc(m.name)}"${dis}>${esc(t("roomInviteDownloadTxt"))}</button>`);
+        actions.push(`<button class="mini-btn" type="button" data-member-action="invite-env" data-member="${esc(m.name)}"${dis}>${esc(t("roomInviteDownloadEnv"))}</button>`);
       }
       if (advOpen && !m.revoked && (ownerControls || m.name === entry.name)) {
-        actions.push(`<button class="mini-btn" type="button" data-member-action="rotate" data-member="${esc(m.name)}">${esc(t("roomRotate"))}</button>`);
+        actions.push(`<button class="mini-btn" type="button" data-member-action="rotate" data-member="${esc(m.name)}"${dis}>${esc(t("roomRotate"))}</button>`);
         if (ownerControls && m.name !== entry.name) {
-          actions.push(`<button class="mini-btn danger" type="button" data-member-action="remove" data-member="${esc(m.name)}">${esc(t("roomRemoveMember"))}</button>`);
+          actions.push(`<button class="mini-btn danger" type="button" data-member-action="remove" data-member="${esc(m.name)}"${dis}>${esc(t(removing ? "roomWorking" : "roomRemoveMember"))}</button>`);
         }
       }
       return `<div class="room-member-row${m.revoked ? " revoked" : ""}">` +
@@ -2652,16 +2659,16 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
   $("room-join").addEventListener("click", async () => {
     const link = input("room-join-link").value.trim();
     let u: URL;
-    try { u = new URL(link); } catch { status(t("roomBadInvite")); return; }
+    try { u = new URL(link); } catch { announce(t("roomBadInvite")); input("room-join-link").focus(); input("room-join-link").select(); return; }
     const room = u.searchParams.get("room") || "";
     const token = u.searchParams.get("token") || "";
     const name = u.searchParams.get("name") || store.lastName;
     if (u.protocol !== "musedeck:" || !room || !token || !name) {
-      status(t("roomBadInvite")); return;
+      announce(t("roomBadInvite")); input("room-join-link").focus(); input("room-join-link").select(); return;
     }
     const url = normalizeSupabaseUrl(u.searchParams.get("url") || "") || store.url;
     const anon = u.searchParams.get("anon") || store.anon;
-    if (!url || !anon) { status(t("roomNeedSupabase")); return; }
+    if (!url || !anon) { announce(t("roomNeedSupabase")); return; }
     // Snapshot so a bad link cannot leave a dead room in the list.
     const snapshot = JSON.stringify(store);
     store.url = url; store.anon = anon;
@@ -2702,7 +2709,7 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
       connState = "ok";
       roomListSig = "";
       renderAll();
-      status(t("roomJoined", { title: displayTitle(entry), name: entry.name }));
+      announce(t("roomJoined", { title: displayTitle(entry), name: entry.name }));
       void poll(true);
     } catch (e) {
       const restored = migrateRoomStore(JSON.parse(snapshot));
@@ -2713,7 +2720,7 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
       fillSupabaseFields();
       resetRoomView();
       renderAll();
-      status(friendly(e));
+      announce(friendly(e));
     } finally { busy("room-join", false, t("roomJoin")); }
   });
   input("room-join-link").addEventListener("keydown", (e) => {
@@ -3033,17 +3040,30 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
           confirmLabel: t("roomRemoveMember"), danger: true,
         });
         if (yes === null) return;
-        await rpc(store, "roomchat_remove_member",
-          { ...auth(entry), p_member_name: name });
+        // Immediate feedback on the clicked button: the RPC can
+        // take seconds and the status line sits far above.
+        btn.disabled = true;
+        btn.textContent = t("roomWorking");
+        memberRemoving.add(name);
+        try {
+          await rpc(store, "roomchat_remove_member",
+            { ...auth(entry), p_member_name: name });
+        } finally {
+          memberRemoving.delete(name);
+          membersSig = "";
+        }
         delete entry.links[name];
         members = members.filter((m) => m.name !== name);
         persist();
         membersSig = "";
         renderAll();
-        status(t("roomMemberRemoved", { name }));
+        announce(t("roomMemberRemoved", { name }));
         void poll(true);
       }
     } catch (e) {
+      btn.disabled = false;
+      membersSig = "";
+      renderMembers();
       const msg = e instanceof Error ? e.message : String(e);
       if (/already exists/i.test(msg)) {
         announce(t("roomNameTaken", { name: input("room-modal-input").value.trim() || name }));
@@ -4332,7 +4352,10 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
       importState = null;
       importPreview.classList.add("hidden");
     });
-    importPreview.append(head, list, go, close);
+    const actions = document.createElement("div");
+    actions.className = "room-import-actions";
+    actions.append(go, close);
+    importPreview.append(head, list, actions);
     importPreview.classList.remove("hidden");
   }
   importInput.addEventListener("change", async () => {
