@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { PROVIDERS, providerById } from "./providers";
-import { applyStaticI18n, setUiLanguage, t, uiLanguage, type UiLanguage } from "./i18n";
+import { PROVIDERS, providerById, providerName } from "./providers";
+import { applyStaticI18n, plainBackendText, plainErrorText, setUiLanguage, t, uiLanguage, type UiLanguage } from "./i18n";
 import {
   chimeChoiceFromStorage, copyTextToClipboard, initRoomchat, playChime,
 } from "./roomchat";
@@ -632,10 +632,27 @@ function backendActivity(snap: Snapshot): ActivityEntry[] {
   return out;
 }
 
+/** Backend warnings through the plain gate, deduped: two stored
+ *  files failing the same way are one plain warning, and the
+ *  status-strip count must match the list actually shown. The
+ *  keychain warning stays filtered here (its own banner covers
+ *  it), on the raw text, before gating. */
+function plainWarnings(snap: Snapshot): string[] {
+  return [...new Set(snap.warnings
+    .filter((w) => !w.includes("keychain"))
+    .map((w) => plainBackendText(w))
+    .filter(Boolean))];
+}
+
 function toast(text: string) {
   const el = $("toast");
   // Never stack the same message the route panel already shows.
-  if (snapshot?.message && text === snapshot.message) return;
+  // Compare gated-to-gated: the panel shows plainBackendText(
+  // snap.message), and backend toast events / fail() arrive
+  // through the same gate, so one backend error dedupes however
+  // it reaches us. Comparing against the raw snapshot text let
+  // the identical plain sentence stack on top of itself.
+  if (snapshot?.message && text === plainBackendText(snapshot.message)) return;
   $("toast-text").textContent = text;
   $("toast-undo").classList.add("hidden");
   el.classList.remove("has-undo");
@@ -668,9 +685,7 @@ function toastUndo(text: string, onUndo: () => Promise<void>) {
     try {
       await onUndo();
     } catch (error) {
-      toast(t("undoFailed", {
-        error: typeof error === "string" ? error : t("somethingWrong"),
-      }));
+      toast(t("undoFailed", { error: plainErrorText(error) }));
     }
   };
 }
@@ -708,8 +723,12 @@ function overlayBlockingShortcuts(): boolean {
   );
 }
 
+/** Every backend error reaches the user through here (or the
+ *  modal / lock equivalents): plainErrorText maps the English
+ *  backend sentence to a plain one in the UI language and drops
+ *  raw technical detail ({e} OS/reqwest text) from the toast. */
 function fail(error: unknown) {
-  toast(typeof error === "string" ? error : t("somethingWrong"));
+  toast(plainErrorText(error));
 }
 
 /**
@@ -1172,7 +1191,7 @@ function showModal(options: ModalOptions) {
       if (generation !== modalGeneration) return;
       // Show the error inside the modal (visible, copyable) instead of
       // only a toast that the native account view could cover.
-      const text = typeof error === "string" ? error : t("somethingWrong");
+      const text = plainErrorText(error);
       let errorEl = document.getElementById("modal-error");
       if (!errorEl) {
         errorEl = document.createElement("p");
@@ -1314,7 +1333,7 @@ function renderStatusStrip(snap: Snapshot) {
           : "—",
       })
     : t("statusNoDownload");
-  const warnings = snap.warnings.filter((w) => !w.includes("keychain"));
+  const warnings = plainWarnings(snap);
   $("status-warnings-wrap").classList.toggle("hidden", warnings.length === 0);
   $("status-warnings").textContent = t("statusWarnings", { n: warnings.length });
 }
@@ -1376,7 +1395,10 @@ function render(snap: Snapshot, force = false) {
     connectingSince !== null &&
     Date.now() - connectingSince > 45000;
   message.classList.remove("fail");
-  message.textContent = snap.message ?? "";
+  // Backend message through the plain gate (English + raw detail
+  // never reach the panel); the raw text only drives the
+  // "Reconnecting" status check below.
+  message.textContent = snap.message ? plainBackendText(snap.message) : "";
 
   if (snap.phase === "off") {
     dot.className = "dot dot-off";
@@ -1488,8 +1510,7 @@ function render(snap: Snapshot, force = false) {
   ipChip.className = `ip-chip ip-chip-${snap.phase}`;
   renderStatusStrip(snap);
   $("crypto-warning").classList.toggle("hidden", snap.encryptionAvailable);
-  $("warnings").innerHTML = snap.warnings
-    .filter((w) => !w.includes("keychain"))
+  $("warnings").innerHTML = plainWarnings(snap)
     .map((w) => `<p class="note note-warn">${escapeHtml(w)}</p>`)
     .join("");
 
@@ -1513,7 +1534,7 @@ function render(snap: Snapshot, force = false) {
   for (const profile of snap.profiles) {
     const option = document.createElement("option");
     option.value = profile.id;
-    option.textContent = `${profile.name} · ${providerById(profile.provider).name}${profile.needsReimport ? t("needsReimportSuffix") : ""}`;
+    option.textContent = `${profile.name} · ${providerName(providerById(profile.provider), uiLanguage())}${profile.needsReimport ? t("needsReimportSuffix") : ""}`;
     option.selected = profile.id === snap.selectedProfileId;
     select.appendChild(option);
   }
@@ -1737,7 +1758,7 @@ function providerGuideHtml(providerId: string): string {
     uiLanguage() === "id" && provider.noteId ? provider.noteId : provider.note;
   const note = noteText ? `<p class="provider-note">${escapeHtml(noteText)}</p>` : "";
   const link = provider.guideUrl
-    ? `<p><a href="#" id="provider-guide-link">${t("openOfficialGuide", { name: escapeHtml(provider.name) })}</a></p>`
+    ? `<p><a href="#" id="provider-guide-link">${t("openOfficialGuide", { name: escapeHtml(providerName(provider, uiLanguage())) })}</a></p>`
     : "";
   // The step-by-step guide lives in a closed <details>: it is long, and
   // it must never decide the modal's height or push the footer buttons
@@ -1753,7 +1774,7 @@ function providerGuideHtml(providerId: string): string {
 function showImportFlow(target?: VpnProfileMeta) {
   const options = PROVIDERS.map(
     (p) =>
-      `<option value="${p.id}"${target && p.id === target.provider ? " selected" : ""}>${escapeHtml(p.name)}${p.status === "wireguard" ? "" : t("notSupportedYetSuffix")}</option>`,
+      `<option value="${p.id}"${target && p.id === target.provider ? " selected" : ""}>${escapeHtml(providerName(p, uiLanguage()))}${p.status === "wireguard" ? "" : t("notSupportedYetSuffix")}</option>`,
   ).join("");
   showModal({
     title: target ? t("reimportTitle", { name: target.name }) : t("importProfileTitle"),
@@ -1777,12 +1798,12 @@ function showImportFlow(target?: VpnProfileMeta) {
       const providerId = $<HTMLSelectElement>("import-provider").value;
       const provider = providerById(providerId);
       if (provider.status !== "wireguard") {
-        toast(t("cannotImportYet", { name: provider.name }));
+        toast(t("cannotImportYet", { name: providerName(provider, uiLanguage()) }));
         return false;
       }
       const name =
         $<HTMLInputElement>("import-name").value.trim() ||
-        t("profileSuffix", { name: provider.name });
+        t("profileSuffix", { name: providerName(provider, uiLanguage()) });
       const pasted = $<HTMLTextAreaElement>("import-paste").value.trim();
       if (pasted) {
         await invoke("import_profile_text", {
@@ -1852,8 +1873,10 @@ function showDiagnostics() {
     `Isolation: tz=${snap?.effectiveIsolation.timezone ?? "system"} lang=${snap?.effectiveIsolation.language ?? "system"} geo=${snap?.effectiveIsolation.geolocation ?? "?"} webrtcBlocked=${snap?.effectiveIsolation.blockWebrtc ?? "?"} (${snap?.effectiveIsolation.source ?? "?"})`,
     `Zoom: ${snap ? Math.round(snap.zoom * 100) : "?"}%`,
     `Public IP shown: ${snap?.publicIp ?? "unknown"}`,
-    `Last message: ${snap?.message ?? "none"}`,
-    ...(snap?.warnings.map((w) => `Warning: ${w}`) ?? []),
+    // Diagnostics claim "safe to share": gated text only, never
+    // a raw backend message/warning with a host or path in it.
+    `Last message: ${snap?.message ? plainBackendText(snap.message) : "none"}`,
+    ...(snap ? plainWarnings(snap).map((w) => `Warning: ${w}`) : []),
   ];
   showModal({
     title: t("diagnostics"),
@@ -3643,6 +3666,7 @@ function initProjectsUi() {
         <p id="projects-subtitle" class="note projects-subtitle"></p>
       </div>
       <button id="projects-new" class="btn btn-primary" type="button"></button>
+      <button id="projects-tour" class="btn btn-secondary" type="button"></button>
     </header>
     <div class="projects-toolbar">
       <input id="projects-search" class="projects-search" type="search"
@@ -3653,6 +3677,7 @@ function initProjectsUi() {
   $("sidebar").appendChild(page);
   $("projects-back").addEventListener("click", () => showPanel("accounts"));
   $("projects-new").addEventListener("click", createProjectModal);
+  $("projects-tour").addEventListener("click", () => startTourTopic("projects"));
   $<HTMLInputElement>("projects-search").addEventListener("input", (event) => {
     projectQuery = (event.target as HTMLInputElement).value;
     if (snapshot) renderProjectsPage(snapshot);
@@ -4193,6 +4218,7 @@ function renderProjectsPage(snap: Snapshot) {
   $("projects-title").textContent = t("projectsPageTitle");
   $("projects-subtitle").textContent = t("projectsSubtitle");
   $("projects-new").textContent = t("addProject");
+  $("projects-tour").textContent = t("takeTourProjects");
   const search = $<HTMLInputElement>("projects-search");
   search.placeholder = t("projectsSearch");
   search.setAttribute("aria-label", t("projectsSearch"));
@@ -5529,7 +5555,7 @@ function wireEvents() {
       $("lock-error").classList.add("hidden");
     } catch (error) {
       const el = $("lock-error");
-      el.textContent = typeof error === "string" ? error : t("wrongPassword");
+      el.textContent = plainErrorText(error);
       el.classList.remove("hidden");
       $<HTMLInputElement>("lock-password").select();
     } finally {
@@ -5714,17 +5740,61 @@ function promptMediaPermission(request: MediaPermissionRequest) {
 
 interface TourStep {
   target: string | null;
+  /** Shown instead when target is absent/invisible (e.g. the
+   *  usage line before any account exists). */
+  fallbackTarget?: string;
   titleKey: string;
   bodyKey: string;
   openDetails?: string;
   /** Panel the column must show for this step's target. */
   panel?: PanelId;
+  /** Topic slice this step belongs to for menu replay. Topic
+   *  tours are ranges of this one table, never a second tour. */
+  topic?: "usage" | "projects" | "room";
 }
 
 const TOUR_STEPS: TourStep[] = [
   { target: null, titleKey: "tourWelcomeTitle", bodyKey: "tourWelcomeBody" },
   { target: "#rail", titleKey: "drawerStepTitle", bodyKey: "drawerStepBody", panel: "accounts" },
   { target: ".accounts", titleKey: "tourAccountsTitle", bodyKey: "tourAccountsBody", panel: "accounts" },
+  {
+    target: ".account-usage",
+    fallbackTarget: "#add-account",
+    titleKey: "tourUsageTitle",
+    bodyKey: "tourUsageBody",
+    panel: "accounts",
+    topic: "usage",
+  },
+  { target: "#rail-projects", titleKey: "tourProjectsTitle", bodyKey: "tourProjectsBody", panel: "projects", topic: "projects" },
+  { target: "#projects-new", titleKey: "tourProjectNewTitle", bodyKey: "tourProjectNewBody", panel: "projects", topic: "projects" },
+  { target: "#projects-search", titleKey: "tourProjectFindTitle", bodyKey: "tourProjectFindBody", panel: "projects", topic: "projects" },
+  { target: "#rail-room", titleKey: "tourRoomTitle", bodyKey: "tourRoomBody", panel: "room", topic: "room" },
+  {
+    target: "#room-setup",
+    titleKey: "tourRoomSupabaseTitle",
+    bodyKey: "tourRoomSupabaseBody",
+    openDetails: "room-setup",
+    panel: "room",
+    topic: "room",
+  },
+  { target: "#room-create", titleKey: "tourRoomCreateTitle", bodyKey: "tourRoomCreateBody", panel: "room", topic: "room" },
+  {
+    target: "#room-bridge-accounts",
+    fallbackTarget: "#room-members-heading",
+    titleKey: "tourRoomMembersTitle",
+    bodyKey: "tourRoomMembersBody",
+    panel: "room",
+    topic: "room",
+  },
+  {
+    target: "#room-invite-member",
+    titleKey: "tourRoomInviteTitle",
+    bodyKey: "tourRoomInviteBody",
+    openDetails: "room-advanced",
+    panel: "room",
+    topic: "room",
+  },
+  { target: "#room-attach", titleKey: "tourRoomAttachTitle", bodyKey: "tourRoomAttachBody", panel: "room", topic: "room" },
   { target: "#import-profile", titleKey: "tourImportTitle", bodyKey: "tourImportBody", panel: "route" },
   { target: "#vpn-switch", titleKey: "tourVpnTitle", bodyKey: "tourVpnBody", panel: "route" },
   {
@@ -5752,10 +5822,12 @@ const TOUR_STEPS: TourStep[] = [
 ];
 
 // Existing users updating see this once (see whatsnew.ts); new
-// users get the regular tour instead. v0.4.0 adds the
-// ultra-compact account column, agent radar and decision inbox
-// on top of the
-// stability/privacy audit, so the steps point at all of it.
+// users get the regular tour instead. It points at the compact
+// account column, radar/inbox, weekly tokens, Projects and Room
+// (setup included) on top of the stability/privacy audit —
+// updating users must meet Room/Project/token here, not only
+// first-run users in the regular tour. Topic steps reuse the
+// regular tour's copy and targets.
 const WHATS_NEW_STEPS: TourStep[] = [
   { target: null, titleKey: "whatsNewTitle", bodyKey: "whatsNewBody" },
   { target: "#rail", titleKey: "drawerStepTitle", bodyKey: "drawerStepBody", panel: "accounts" },
@@ -5776,6 +5848,25 @@ const WHATS_NEW_STEPS: TourStep[] = [
     openDetails: "app-box",
     panel: "settings",
   },
+  {
+    target: ".account-usage",
+    fallbackTarget: "#add-account",
+    titleKey: "tourUsageTitle",
+    bodyKey: "tourUsageBody",
+    panel: "accounts",
+    topic: "usage",
+  },
+  { target: "#rail-projects", titleKey: "tourProjectsTitle", bodyKey: "tourProjectsBody", panel: "projects", topic: "projects" },
+  { target: "#projects-new", titleKey: "tourProjectNewTitle", bodyKey: "tourProjectNewBody", panel: "projects", topic: "projects" },
+  { target: "#rail-room", titleKey: "tourRoomTitle", bodyKey: "tourRoomBody", panel: "room", topic: "room" },
+  {
+    target: "#room-setup",
+    titleKey: "tourRoomSupabaseTitle",
+    bodyKey: "tourRoomSupabaseBody",
+    openDetails: "room-setup",
+    panel: "room",
+    topic: "room",
+  },
   { target: "#rail-room", titleKey: "whatsNewRoomTitle", bodyKey: "whatsNewRoomBody", panel: "accounts" },
   { target: "#rail-room", titleKey: "whatsNewNotifyTitle", bodyKey: "whatsNewNotifyBody", panel: "accounts" },
   { target: null, titleKey: "whatsNewFinishTitle", bodyKey: "whatsNewFinishBody" },
@@ -5787,85 +5878,151 @@ function activeTourSteps(): TourStep[] {
 }
 
 let tourIndex = -1;
+// Active slice of the step table: the full tour, or one topic
+// (usage/projects/room) replayed from a menu. Progress, Back and
+// Done all respect the slice, so a topic tour never drags the
+// user through the rest of the table.
+let tourStartIndex = 0;
+let tourEndIndex = 0;
 // Details sections the tour opened, with their pre-tour state, so
 // finishing the tour does not leave the sidebar fully expanded.
 let tourOpenedDetails: Array<[string, boolean]> = [];
 let tourPrevSidebar: { pref: boolean; drawer: boolean } | null = null;
 let tourPrevPanel: PanelId | null = null;
+let tourReturnFocus: HTMLElement | null = null;
+
+/** The element a step can honestly point at: its target when it
+ *  is really on screen, else its fallback, else null (centred
+ *  card). A 0x0/hidden target — no account rows yet, an empty
+ *  member list — must never get a spotlight in the corner. */
+function visibleTourTarget(step: TourStep): HTMLElement | null {
+  for (const selector of [step.target, step.fallbackTarget]) {
+    if (!selector) continue;
+    const el = document.querySelector<HTMLElement>(selector);
+    if (!el) continue;
+    const rect = el.getBoundingClientRect();
+    if (el.getClientRects().length > 0 && rect.width > 0 && rect.height > 0) {
+      return el;
+    }
+  }
+  return null;
+}
+
+/** Place the card beside the spotlight: right, left, below,
+ *  above — first side that fits. Room targets are wide/full-page
+ *  and Projects is a 340px column, so right-or-bottom (the old
+ *  rule) covered the very button being explained. When nothing
+ *  fits (narrow window), bottom-centre, clamped on screen. */
+function placeTourCard(card: HTMLElement, rect: DOMRect | null) {
+  const margin = 16;
+  const gap = 18;
+  const cardW = card.offsetWidth || Math.min(360, window.innerWidth - 32);
+  const cardH = card.offsetHeight;
+  const clampX = (x: number) =>
+    Math.max(margin, Math.min(x, window.innerWidth - cardW - margin));
+  const clampY = (y: number) =>
+    Math.max(margin, Math.min(y, window.innerHeight - cardH - margin));
+  if (!rect) {
+    card.style.left = `${clampX((window.innerWidth - cardW) / 2)}px`;
+    card.style.top = `${clampY((window.innerHeight - cardH) / 2)}px`;
+    return;
+  }
+  const placements: Array<{ fits: boolean; x: number; y: number }> = [
+    { fits: rect.right + gap + cardW <= window.innerWidth - margin, x: rect.right + gap, y: clampY(rect.top) },
+    { fits: rect.left - gap - cardW >= margin, x: rect.left - gap - cardW, y: clampY(rect.top) },
+    { fits: rect.bottom + gap + cardH <= window.innerHeight - margin, x: clampX(rect.left), y: rect.bottom + gap },
+    { fits: rect.top - gap - cardH >= margin, x: clampX(rect.left), y: rect.top - gap - cardH },
+  ];
+  const placement = placements.find((p) => p.fits) ?? {
+    x: clampX((window.innerWidth - cardW) / 2),
+    y: clampY(window.innerHeight - cardH - margin),
+  };
+  card.style.left = `${placement.x}px`;
+  card.style.top = `${placement.y}px`;
+}
 
 function renderTourStep() {
   const steps = activeTourSteps();
   const step = steps[tourIndex];
+  if (!step) return;
   const spotlight = $("tour-spotlight");
   const card = $("tour-card");
+  const sliceTotal = Math.max(1, tourEndIndex - tourStartIndex);
+  const sliceN = tourIndex - tourStartIndex + 1;
   $("tour-title").textContent = t(step.titleKey);
   $("tour-body").textContent = t(step.bodyKey);
   $("tour-progress").textContent = t("tourStepOf", {
-    n: tourIndex + 1,
-    total: steps.length,
+    n: sliceN,
+    total: sliceTotal,
   });
-  $("tour-bar-fill").style.width = `${((tourIndex + 1) / steps.length) * 100}%`;
+  $("tour-bar-fill").style.width = `${(sliceN / sliceTotal) * 100}%`;
   $("tour-skip").textContent = t(tourMode === "whatsnew" ? "whatsNewSkip" : "tourSkip");
   $("tour-back").textContent = t("tourBack");
-  $("tour-back").classList.toggle("hidden", tourIndex === 0);
+  $("tour-back").classList.toggle("hidden", tourIndex <= tourStartIndex);
   $("tour-next").textContent =
-    tourIndex === steps.length - 1 ? t("tourDone") : t("tourNext");
+    tourIndex >= tourEndIndex - 1 ? t("tourDone") : t("tourNext");
 
   if (step.panel) setPanel(step.panel);
   if (step.openDetails) {
-    const details = $<HTMLDetailsElement>(step.openDetails);
-    if (!tourOpenedDetails.some(([id]) => id === step.openDetails)) {
-      tourOpenedDetails.push([step.openDetails, details.open]);
+    const details = document.getElementById(step.openDetails) as HTMLDetailsElement | null;
+    if (details) {
+      if (!tourOpenedDetails.some(([id]) => id === step.openDetails)) {
+        tourOpenedDetails.push([step.openDetails, details.open]);
+      }
+      details.open = true;
     }
-    details.open = true;
   }
-  const target = step.target
-    ? document.querySelector<HTMLElement>(step.target)
-    : null;
+  const target = visibleTourTarget(step);
   if (target) {
     // Instant scroll: smooth scrolling a long sidebar took longer
     // than the positioning timer, so the spotlight landed on the
     // wrong place.
     target.scrollIntoView({ block: "center", behavior: "auto" });
   }
-  // Spotlight hugs the sidebar target (all tour targets live in the
-  // shell sidebar, never under the native account webview, which is
-  // hidden during the tour anyway).
+  const scheduledIndex = tourIndex;
   window.setTimeout(() => {
-    if (tourIndex < 0) return;
-    if (target) {
-      const rect = target.getBoundingClientRect();
+    // A fast Next/Back (or Skip) must not let this step's timer
+    // reposition the card for a step that is no longer showing.
+    if (tourIndex !== scheduledIndex) return;
+    // Re-query: a snapshot render may have rebuilt the row/card
+    // the step points at while the timer was pending.
+    const current = visibleTourTarget(step);
+    if (current) {
+      const rect = current.getBoundingClientRect();
       const pad = 6;
+      // Clamp to the viewport: a target taller/wider than the
+      // window (opened Supabase setup, member list) keeps a
+      // visible outline instead of running off every edge.
+      const left = Math.max(4, rect.left - pad);
+      const top = Math.max(4, rect.top - pad);
       spotlight.style.display = "block";
-      spotlight.style.left = `${rect.left - pad}px`;
-      spotlight.style.top = `${rect.top - pad}px`;
-      spotlight.style.width = `${rect.width + pad * 2}px`;
-      spotlight.style.height = `${rect.height + pad * 2}px`;
-      const cardWidth = Math.min(380, window.innerWidth - 32);
-      if (rect.right + 24 + cardWidth <= window.innerWidth - 16) {
-        card.style.left = `${rect.right + 24}px`;
-        card.style.top = `${Math.max(16, Math.min(rect.top, window.innerHeight - card.offsetHeight - 16))}px`;
-      } else {
-        // Narrow window: card centered at the bottom, never pushed
-        // off the right edge or over the spotlight target.
-        card.style.left = `${Math.max(16, (window.innerWidth - cardWidth) / 2)}px`;
-        card.style.top = `${Math.max(16, window.innerHeight - card.offsetHeight - 16)}px`;
-      }
+      spotlight.style.left = `${left}px`;
+      spotlight.style.top = `${top}px`;
+      spotlight.style.width = `${Math.max(0, Math.min(rect.width + pad * 2, window.innerWidth - left - 4))}px`;
+      spotlight.style.height = `${Math.max(0, Math.min(rect.height + pad * 2, window.innerHeight - top - 4))}px`;
+      placeTourCard(card, rect);
     } else {
       spotlight.style.display = "none";
-      card.style.left = `${Math.max(16, (window.innerWidth - card.offsetWidth) / 2)}px`;
-      card.style.top = `${Math.max(16, (window.innerHeight - card.offsetHeight) / 2)}px`;
+      placeTourCard(card, null);
     }
   }, 50);
 }
 
 async function endTour() {
+  const mode = tourMode;
+  // Only a full-range regular tour settles first-run onboarding /
+  // what's-new. Replaying one topic from a menu must not mark
+  // either as seen for a user who never took the whole tour.
+  const fullRange =
+    mode === "whatsnew" ||
+    (tourStartIndex === 0 && tourEndIndex >= TOUR_STEPS.length);
   tourIndex = -1;
   $("tour").classList.add("hidden");
   document.removeEventListener("keydown", tourKeys);
   window.removeEventListener("resize", tourResize);
   for (const [id, wasOpen] of tourOpenedDetails) {
-    $<HTMLDetailsElement>(id).open = wasOpen;
+    const details = document.getElementById(id) as HTMLDetailsElement | null;
+    if (details) details.open = wasOpen;
   }
   tourOpenedDetails = [];
   if (tourPrevSidebar) {
@@ -5879,10 +6036,20 @@ async function endTour() {
   }
   syncDrawer();
   syncOverlayInert();
+  // Hand focus back to the menu/button that launched the tour.
+  const returnFocus = tourReturnFocus;
+  tourReturnFocus = null;
+  if (returnFocus?.isConnected && returnFocus.getClientRects().length > 0) {
+    returnFocus.focus();
+  }
   await setNativeViewsHiddenForModal(false);
   flushPendingMedia();
+  if (!fullRange) {
+    tourMode = "regular";
+    return;
+  }
   try {
-    if (tourMode === "whatsnew") {
+    if (mode === "whatsnew") {
       // Skip and Done both land here: mark seen so it never shows
       // again for this version. localStorage is a belt-and-braces
       // copy in case the store write ever fails.
@@ -5914,6 +6081,20 @@ function tourKeys(event: KeyboardEvent) {
   if (event.key === "Escape") void endTour();
   if (event.key === "ArrowRight") $("tour-next").click();
   if (event.key === "ArrowLeft") $("tour-back").click();
+  if (event.key === "Tab") {
+    // Keep Tab inside the card: the app behind is inert, so an
+    // untrapped Tab walks into browser chrome and gets lost.
+    const buttons = ["tour-skip", "tour-back", "tour-next"]
+      .map((id) => $(id))
+      .filter((el) => !el.classList.contains("hidden"));
+    if (!buttons.length) return;
+    const current = buttons.indexOf(document.activeElement as HTMLElement);
+    const next = event.shiftKey
+      ? buttons[(current <= 0 ? buttons.length : current) - 1]
+      : buttons[(current + 1) % buttons.length];
+    event.preventDefault();
+    next.focus();
+  }
 }
 
 function tourResize() {
@@ -5921,20 +6102,31 @@ function tourResize() {
   if (tourIndex >= 0) renderTourStep();
 }
 
-function startTour(mode: "regular" | "whatsnew" = "regular") {
+function startTour(
+  mode: "regular" | "whatsnew" = "regular",
+  range?: { start: number; end: number },
+) {
   if (modalOpen || tourIndex >= 0) return;
   if (!$("language-picker").classList.contains("hidden")) return;
   if (!$("lock-screen").classList.contains("hidden")) return;
-  // Tour targets live in the sidebar: open it first (drawer in
-  // narrow windows, un-collapse in wide without persisting, so the
-  // remembered preference survives the tour).
+  // Tour targets live in the sidebar or a full page: open the
+  // column first (drawer in narrow windows, un-collapse in wide
+  // without persisting, so the remembered preference survives).
   tourPrevSidebar = { pref: sidebarOpenPref, drawer: drawerOpen };
   tourPrevPanel = activePanel;
+  tourReturnFocus =
+    document.activeElement instanceof HTMLElement ? document.activeElement : null;
   if (isNarrowWindow()) drawerOpen = true;
   else sidebarOpenPref = true;
   syncDrawer();
   tourMode = mode;
-  tourIndex = 0;
+  const steps = activeTourSteps();
+  tourStartIndex = Math.max(0, Math.min(range?.start ?? 0, steps.length - 1));
+  tourEndIndex = Math.max(
+    tourStartIndex + 1,
+    Math.min(range?.end ?? steps.length, steps.length),
+  );
+  tourIndex = tourStartIndex;
   tourOpenedDetails = [];
   $("tour").classList.remove("hidden");
   void setNativeViewsHiddenForModal(true);
@@ -5945,9 +6137,23 @@ function startTour(mode: "regular" | "whatsnew" = "regular") {
   $("tour-next").focus();
 }
 
+/** Replay one topic (Room/Supabase, Project, weekly tokens) from
+ *  a menu: a slice of the same TOUR_STEPS table, so copy/targets
+ *  can never drift from the full tour. */
+function startTourTopic(topic: NonNullable<TourStep["topic"]>) {
+  const indices = TOUR_STEPS
+    .map((step, i) => (step.topic === topic ? i : -1))
+    .filter((i) => i >= 0);
+  if (!indices.length) return;
+  startTour("regular", {
+    start: Math.min(...indices),
+    end: Math.max(...indices) + 1,
+  });
+}
+
 function wireOnboarding() {
   $("tour-next").addEventListener("click", () => {
-    if (tourIndex >= activeTourSteps().length - 1) {
+    if (tourIndex >= tourEndIndex - 1) {
       void endTour();
     } else {
       tourIndex += 1;
@@ -5955,13 +6161,17 @@ function wireOnboarding() {
     }
   });
   $("tour-back").addEventListener("click", () => {
-    if (tourIndex > 0) {
+    if (tourIndex > tourStartIndex) {
       tourIndex -= 1;
       renderTourStep();
     }
   });
   $("tour-skip").addEventListener("click", () => void endTour());
   $("take-tour").addEventListener("click", () => startTour("regular"));
+  $("take-tour-room").addEventListener("click", () => startTourTopic("room"));
+  $("take-tour-projects").addEventListener("click", () => startTourTopic("projects"));
+  $("take-tour-usage").addEventListener("click", () => startTourTopic("usage"));
+  $("room-tour").addEventListener("click", () => startTourTopic("room"));
 
   const choose = async (language: UiLanguage) => {
     setUiLanguage(language);
@@ -6024,7 +6234,11 @@ async function main() {
   setPanel("accounts");
   wireOnboarding();
   await listen<Snapshot>("state-changed", (event) => render(event.payload));
-  await listen<string>("toast", (event) => toast(event.payload));
+  // Backend toast events are English, sometimes with a path or
+  // raw detail attached: same plain gate as snap.message, so
+  // they localize and dedupe against the route panel.
+  await listen<string>("toast", (event) =>
+    toast(plainBackendText(event.payload)));
   await listen<NewChatEvent>("new-side-chat", (event) =>
     handleNewChatEvent(event.payload),
   );

@@ -330,6 +330,12 @@ class MainActivity : AppCompatActivity() {
     private var trackingBannerToken: Int = 0
     private var activeAccountId: String? = null
     private val webViews = mutableMapOf<String, WebView>()
+    // WebView yang sedang onPause() (lepas container / aplikasi
+    // di latar). Set ini menjaga pasangan pause/resume tetap
+    // seimbang: pause dua kali atau resume yang tidak pernah
+    // pause tidak terjadi, dan yang terlepas tidak ikut resume
+    // saat aplikasi kembali ke depan.
+    private val pausedWebViews = mutableSetOf<WebView>()
     private var multiProfileSupported = false
 
     @Volatile
@@ -474,6 +480,11 @@ class MainActivity : AppCompatActivity() {
     private var rootFrame: FrameLayout? = null
     private var tourOverlay: FrameLayout? = null
     private var tourStepIndex = 0
+    // Replay per topik dari Setelan: indeks ASLI langkah tour
+    // pertama yang diiris (Room/Project/Token). Null = tour
+    // utuh. Indeks asli dipertahankan supaya sorotan tetap
+    // menunjuk layar langkah itu, bukan langkah 0.
+    private var tourStepIndices: List<Int>? = null
     private var tourOnDone: (() -> Unit)? = null
     private var tourHighlighted: Pair<View, Drawable?>? = null
     private lateinit var statusText: TextView
@@ -1546,6 +1557,13 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         activityResumed = true
         RoomNotifyRuntime.activityResumed = true
+        // Hanya WebView yang sedang terpasang (akun tampil) +
+        // popup yang resume; akun latar yang terlepas tetap
+        // pause sampai giliran tampil.
+        for (web in webViews.values) {
+            if (web.parent != null) resumeWebView(web)
+        }
+        popupWebView?.let { resumeWebView(it) }
         // Kembali ke aplikasi: cek pesan room sekarang juga,
         // tidak menunggu tick berkala berikutnya.
         if (mainUiStarted) triggerRoomNotifyCheck()
@@ -1554,7 +1572,29 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         activityResumed = false
         RoomNotifyRuntime.activityResumed = false
+        // Aplikasi ke latar: semua WebView pause (animasi/
+        // geolokasi/media latar berhenti). Catatan jujur:
+        // WebView.onPause tidak menghentikan timer JS halaman —
+        // pauseTimers() itu global dan akan membekukan akun
+        // aktif juga, jadi tidak dipakai.
+        for (web in webViews.values) pauseWebView(web)
+        popupWebView?.let { pauseWebView(it) }
         super.onPause()
+    }
+
+    private fun pauseWebView(web: WebView) {
+        if (pausedWebViews.add(web)) web.onPause()
+    }
+
+    private fun resumeWebView(web: WebView) {
+        if (pausedWebViews.remove(web)) web.onResume()
+    }
+
+    /** Lepas dari container + pause: akun latar tidak tampil,
+     *  jadi tidak boleh terus beranimasi/bermedia di belakang. */
+    private fun detachWebView(web: WebView) {
+        (web.parent as? ViewGroup)?.removeView(web)
+        pauseWebView(web)
     }
 
     /**
@@ -1612,9 +1652,11 @@ class MainActivity : AppCompatActivity() {
         pendingBlobDownloads.clear()
         for (web in webViews.values) {
             (web.parent as? ViewGroup)?.removeView(web)
+            pausedWebViews.remove(web)
             web.destroy()
         }
         webViews.clear()
+        pausedWebViews.clear()
         mainHandler.removeCallbacksAndMessages(null)
         io.shutdownNow()
         vpnIo.shutdownNow()
@@ -2915,7 +2957,19 @@ class MainActivity : AppCompatActivity() {
             ) to { roomBroadcastDialog() },
             s("Ulangi tour", "Replay the tour") to {
                 showTourReplay()
-            }
+            },
+            s(
+                "Ulangi tour: Room & broadcast saja",
+                "Replay the tour: Room & broadcast only"
+            ) to { showTourReplay(TourTopic.ROOM) },
+            s(
+                "Ulangi tour: Project saja",
+                "Replay the tour: Projects only"
+            ) to { showTourReplay(TourTopic.PROJECT) },
+            s(
+                "Ulangi tour: sisa token saja",
+                "Replay the tour: remaining token only"
+            ) to { showTourReplay(TourTopic.TOKEN) }
         )
         for ((text, action) in rows) {
             content.addView(menuRow(text, action))
@@ -5466,9 +5520,8 @@ class MainActivity : AppCompatActivity() {
             )
             content.addView(
                 wrapLabel(
-                    s(
-                        "File apa pun maks 25 MB per file (gambar maks 8 MB). Pilih banyak sekaligus, atau salin gambar/file lalu tempel: tombol Tempel di atas, atau tempel langsung ke kotak pesan (keyboard yang mendukung). Hanya anggota room yang bisa melihatnya. Tempel lampiran ke halaman Muse (tab Chat) tergantung halaman itu sendiri; di room ini tempel selalu jalan lewat tombol di atas.",
-                        "Any file up to 25 MB each (images up to 8 MB). Pick many at once, or copy an image/file and paste it: the Paste button above, or paste straight into the message box (keyboards that support it). Only room members can see them. Pasting an attachment into the Muse page (Chat tab) depends on that page itself; in this room, paste always works via the button above."
+                    attachmentLimitNote(
+                        uiLang == UiLanguage.INDONESIAN
                     )
                 )
             )
@@ -7065,14 +7118,18 @@ class MainActivity : AppCompatActivity() {
                         "✗ $name: jenis file itu tidak didukung atau file kosong.",
                         "✗ $name: that file type is not supported, or the file is empty."
                     )
-                    MediaVerdict.TOO_BIG_IMAGE -> s(
-                        "✗ $name: gambar lebih dari 8 MB, pilih yang lebih kecil.",
-                        "✗ $name: image over 8 MB, pick a smaller one."
-                    )
-                    MediaVerdict.TOO_BIG_VIDEO -> s(
-                        "✗ $name: file lebih dari 25 MB, pilih yang lebih kecil.",
-                        "✗ $name: file over 25 MB, pick a smaller one."
-                    )
+                    MediaVerdict.TOO_BIG_IMAGE ->
+                        attachmentTooBigMessage(
+                            name, image = true,
+                            indonesian = uiLang ==
+                                UiLanguage.INDONESIAN
+                        )
+                    MediaVerdict.TOO_BIG_VIDEO ->
+                        attachmentTooBigMessage(
+                            name, image = false,
+                            indonesian = uiLang ==
+                                UiLanguage.INDONESIAN
+                        )
                     MediaVerdict.OK -> null
                 }
                 if (failure != null) return null to failure
@@ -8479,10 +8536,12 @@ class MainActivity : AppCompatActivity() {
                                 if (chunks > 50 ||
                                     expected > 25L * 1024 * 1024
                                 ) {
-                                    failure = s(
-                                        "✗ ${meta.name} lebih besar dari batas lampiran 25 MB, tidak diunduh.",
-                                        "✗ ${meta.name} is larger than the 25 MB attachment limit and was not downloaded."
-                                    )
+                                    failure =
+                                        attachmentDownloadTooBigMessage(
+                                            meta.name,
+                                            uiLang ==
+                                                UiLanguage.INDONESIAN
+                                        )
                                     break
                                 }
                             }
@@ -10280,6 +10339,8 @@ class MainActivity : AppCompatActivity() {
             )
         }
         accountsBadge?.text = String.format(Locale.US, "%d", accounts.size)
+        accountsBadge?.visibility =
+            if (accounts.isEmpty()) View.GONE else View.VISIBLE
         accountsBadge?.contentDescription = s(
             "${accounts.size} akun", "${accounts.size} accounts"
         )
@@ -10852,6 +10913,7 @@ class MainActivity : AppCompatActivity() {
                 "Cari project atau chat…",
                 "Search projects or chats…"
             )
+            contentDescription = hint
             setText(projectsQuery)
             setSelection(text.length)
             isSingleLine = true
@@ -14248,7 +14310,7 @@ class MainActivity : AppCompatActivity() {
             // Akun tidur: jangan buat WebView (hemat RAM), tampilkan
             // placeholder. Sesi profil tetap tersimpan di perangkat.
             for ((_, other) in webViews) {
-                (other.parent as? ViewGroup)?.removeView(other)
+                detachWebView(other)
             }
             showSleepingPlaceholder(account)
             blockedOverlay.bringToFront()
@@ -14256,12 +14318,13 @@ class MainActivity : AppCompatActivity() {
         }
         hideSleepingPlaceholder()
         val web = webViews.getOrPut(id) { createWebView(id) }
-        // Lepas semua WebView lain dari container; objeknya tetap hidup
-        // (sesi + halaman background tidak hilang).
+        // Lepas + pause semua WebView lain; objeknya tetap hidup
+        // (sesi + halaman background tidak hilang), tapi tidak
+        // beranimasi/bermedia selagi tidak tampil. Yang baru
+        // dibuat di wakeAccountInternal juga pause di sini
+        // sampai gilirannya tampil.
         for ((otherId, other) in webViews) {
-            if (otherId != id && other.parent != null) {
-                (other.parent as? ViewGroup)?.removeView(other)
-            }
+            if (otherId != id) detachWebView(other)
         }
         if (web.parent == null) {
             webContainer.addView(
@@ -14272,6 +14335,9 @@ class MainActivity : AppCompatActivity() {
                 )
             )
         }
+        // Tampil = resume, kecuali aplikasi sedang di latar
+        // (onResume activity yang akan me-resume yang terpasang).
+        if (activityResumed) resumeWebView(web)
         blockedOverlay.bringToFront()
         if (loadHome && !testNoHome && web.url == null) web.loadUrl(HOME_URL)
     }
@@ -14293,6 +14359,7 @@ class MainActivity : AppCompatActivity() {
         agentTracker.forget(account.id)
         webViews.remove(account.id)?.let { web ->
             (web.parent as? ViewGroup)?.removeView(web)
+            pausedWebViews.remove(web)
             web.stopLoading()
             web.destroy()
         }
@@ -14355,6 +14422,10 @@ class MainActivity : AppCompatActivity() {
         val web = webViews.getOrPut(account.id) {
             createWebView(account.id)
         }
+        // Bangun di latar (tidak terpasang): pause sampai tampil.
+        // Muat beranda + probe radar tetap jalan — onPause tidak
+        // menghentikan load/JS, hanya pemrosesan ekstra tampil.
+        if (web.parent == null) pauseWebView(web)
         if (!vpnState.blocked && !testNoHome && web.url == null) {
             web.loadUrl(HOME_URL)
         }
@@ -15297,12 +15368,13 @@ class MainActivity : AppCompatActivity() {
         val tourStep = tourStepIndex
         val tourDoneCallback = tourOnDone
         val tourModeWas = tourMode
+        val tourIndicesWas = tourStepIndices
         closePopup()
         clearTourHighlight()
         tourOverlay = null
         tourOnDone = null
         for (web in webViews.values) {
-            (web.parent as? ViewGroup)?.removeView(web)
+            detachWebView(web)
             applyDarkening(web)
         }
         buildUi()
@@ -15316,6 +15388,9 @@ class MainActivity : AppCompatActivity() {
         if (tourWasShowing) {
             tourOnDone = tourDoneCallback
             tourMode = tourModeWas
+            // Irisan topik ikut dipulihkan: rebuild bahasa/tema
+            // tidak mengubah replay Room jadi tour utuh.
+            tourStepIndices = tourIndicesWas
             showTourOverlay()
             showTourStep(tourStep)
         }
@@ -15472,12 +15547,14 @@ class MainActivity : AppCompatActivity() {
     /**
      * Tour pertama: UI utama dibangun dulu, lalu kartu tour
      * melayang di bawah dan menunjuk elemen NYATA (chip rute,
-     * layar Akun, + Tambah akun, chip keputusan, switch VPN
-     * di Privasi, Setelan). Tab berpindah mengikuti langkah.
-     * Lewati selalu ada.
+     * layar Akun, + Tambah akun, chip keputusan, tab Project,
+     * Setelan untuk room/Supabase, daftar Akun untuk sisa
+     * token, switch VPN di Privasi, Setelan). Tab berpindah
+     * mengikuti langkah. Lewati selalu ada.
      */
     private fun showTourFirstRun() {
         tourMode = TourMode.FIRST_RUN
+        tourStepIndices = null
         tourOnDone = {
             store.onboardingTourDone = true
         }
@@ -15485,10 +15562,16 @@ class MainActivity : AppCompatActivity() {
         showTourOverlay()
     }
 
-    /** Tour dari tab Setelan → Ulangi tour. */
-    private fun showTourReplay() {
+    /**
+     * Tour dari tab Setelan → Ulangi tour. Tanpa topik = tour
+     * utuh; dengan topik (Room/Project/Token) = irisan langkah
+     * existing topik itu saja. Replay tidak pernah menandai
+     * onboarding/"Yang baru" selesai.
+     */
+    private fun showTourReplay(topic: TourTopic? = null) {
         if (!mainUiStarted) return
         tourMode = TourMode.REPLAY
+        tourStepIndices = topic?.let { tourTopicStepIndices(it) }
         tourOnDone = {}
         showTourOverlay()
     }
@@ -15501,6 +15584,7 @@ class MainActivity : AppCompatActivity() {
     private fun showWhatsNew() {
         if (!mainUiStarted || tourOverlay != null) return
         tourMode = TourMode.WHATS_NEW
+        tourStepIndices = null
         tourOnDone = {
             store.whatsNewSeenVersion = WHATS_NEW_VERSION
         }
@@ -15513,37 +15597,56 @@ class MainActivity : AppCompatActivity() {
         if (tourMode == TourMode.WHATS_NEW) {
             whatsNewSteps()
         } else {
-            firstRunTourSteps()
+            // Replay per topik mengiris langkah existing yang
+            // sama; progres/Back/Selesai mengikuti irisan ini.
+            val all = firstRunTourSteps()
+            tourStepIndices?.mapNotNull { all.getOrNull(it) }
+                ?.takeIf { it.isNotEmpty() } ?: all
         }
 
     /** Tour "Yang baru" sekali tampil untuk pengguna lama. */
     private fun whatsNewSteps(): List<TourStep> = listOf(
         TourStep(
             s(
-                "Yang baru: navigasi bawah + tab Project",
-                "What's new: bottom navigation + Projects tab"
+                "Yang baru: navigasi bawah",
+                "What's new: bottom navigation"
             ),
             s(
                 "Menu ☰ diganti bar bawah: Chat, Akun, " +
                     "Project, File, Privasi, Setelan — badge " +
                     "menunjukkan jumlah akun dan projectmu. " +
-                    "Project punya layar sendiri: side chat " +
-                    "baru bisa dimulai dari sana dan tersimpan " +
-                    "ke project sendiri. Di atas chat selalu " +
-                    "ada chip " +
-                    "rute (yang dilingkari biru): timezone, " +
-                    "bahasa halaman, dan bukti IP. Hijau hanya " +
-                    "bila IP terbukti berganti lewat VPN.",
+                    "Di atas chat selalu ada chip rute (yang " +
+                    "dilingkari biru): timezone, bahasa " +
+                    "halaman, dan bukti IP. Hijau hanya bila " +
+                    "IP terbukti berganti lewat VPN.",
                 "The ☰ menu is replaced by a bottom bar: Chat, " +
                     "Accounts, Projects, Files, Privacy, " +
                     "Settings — badges show how many accounts " +
-                    "and projects you have. Projects has its " +
-                    "own screen: start a new side chat there " +
-                    "and it saves into the project by itself. " +
-                    "Above the chat there is always a " +
-                    "route chip (circled in blue): timezone, " +
-                    "page language, and IP proof. Green only " +
-                    "when the IP is proven changed via the VPN."
+                    "and projects you have. Above the chat " +
+                    "there is always a route chip (circled in " +
+                    "blue): timezone, page language, and IP " +
+                    "proof. Green only when the IP is proven " +
+                    "changed via the VPN."
+            )
+        ),
+        TourStep(
+            s("Tab Project", "The Projects tab"),
+            s(
+                "Tab Project ini mengelompokkan side chat " +
+                    "dari semua akunmu per project. Ketuk " +
+                    "+ Project untuk membuat project, lalu " +
+                    "+ Side chat baru di dalamnya: chat baru " +
+                    "tersimpan ke project itu sendiri. " +
+                    "Tempel link untuk memasukkan side chat " +
+                    "yang sudah ada, dan catat keputusan di " +
+                    "catatan keputusan project.",
+                "This Projects tab groups side chats from " +
+                    "all your accounts by project. Tap " +
+                    "+ Project to create one, then + New " +
+                    "side chat inside it: the new chat saves " +
+                    "into that project by itself. Paste link " +
+                    "adds an existing side chat, and decision " +
+                    "notes keep what you decided and why."
             )
         ),
         TourStep(
@@ -15595,6 +15698,64 @@ class MainActivity : AppCompatActivity() {
                     "money cards always wait; send/post/" +
                     "upload still need trust. Off by " +
                     "default, every click logged — DWYOR."
+            )
+        ),
+        TourStep(
+            s(
+                "Room & broadcast lewat Supabase kamu",
+                "Room & broadcast via your Supabase"
+            ),
+            s(
+                "Di tab Setelan ini ada Room & broadcast: " +
+                    "ruang chat bersama untuk kamu dan " +
+                    "anggota/bot lain, berjalan di project " +
+                    "Supabase milikmu sendiri (gratis). Isi " +
+                    "Supabase URL + anon/publishable key dari " +
+                    "dashboard Supabase, jalankan schema.sql " +
+                    "roomchat sekali di SQL Editor, lalu buat " +
+                    "room atau gabung pakai link undangan. " +
+                    "Jangan pernah pakai secret/service_role " +
+                    "key. Lampiran room maks 25 MB per file " +
+                    "(gambar maks 8 MB); file lebih besar " +
+                    "kirim sebagai link Drive.",
+                "This Settings tab holds Room & broadcast: " +
+                    "a shared chat space for you and other " +
+                    "members/bots, running on your own " +
+                    "Supabase project (free). Fill in the " +
+                    "Supabase URL + anon/publishable key from " +
+                    "the Supabase dashboard, run the roomchat " +
+                    "schema.sql once in the SQL Editor, then " +
+                    "create a room or join with an invite " +
+                    "link. Never use the secret/service_role " +
+                    "key. Room attachments are up to 25 MB " +
+                    "each (images up to 8 MB); send bigger " +
+                    "files as a Drive link."
+            )
+        ),
+        TourStep(
+            s(
+                "Sisa token/kuota: cek di desktop",
+                "Remaining token/quota: check on desktop"
+            ),
+            s(
+                "Jujur saja: aplikasi Android ini tidak " +
+                    "menampilkan sisa token/kuota akun, dan " +
+                    "tidak mengarang angka — tidak ada jalur " +
+                    "resmi untuk membacanya dari sini. Menu " +
+                    "… akun lalu Info akun di daftar Akun ini " +
+                    "menyebut hal yang sama. Untuk angka " +
+                    "aslinya, buka Muse Deck desktop bagian " +
+                    "Usage, atau halaman akun Muse itu " +
+                    "sendiri.",
+                "Honestly: this Android app does not show " +
+                    "an account's remaining token/quota, and " +
+                    "it does not invent numbers — there is no " +
+                    "official way to read them from here. An " +
+                    "account's … menu, then Account info, on " +
+                    "this Accounts list says the same. For " +
+                    "the real numbers, open Muse Deck desktop " +
+                    "under Usage, or the Muse account page " +
+                    "itself."
             )
         ),
         TourStep(
@@ -15732,7 +15893,89 @@ class MainActivity : AppCompatActivity() {
             )
         ),
         TourStep(
-            s("5. Privasi + switch VPN", "5. Privacy + the VPN switch"),
+            s("5. Tab Project", "5. The Projects tab"),
+            s(
+                "Tab Project ini mengelompokkan side chat " +
+                    "dari semua akunmu per project. Ketuk " +
+                    "+ Project untuk membuat project, lalu " +
+                    "+ Side chat baru di dalamnya: chat baru " +
+                    "tersimpan ke project itu sendiri dan " +
+                    "dibuka di akun yang benar. Tempel link " +
+                    "untuk memasukkan side chat yang sudah " +
+                    "ada, dan catat keputusanmu di catatan " +
+                    "keputusan project.",
+                "This Projects tab groups side chats from " +
+                    "all your accounts by project. Tap " +
+                    "+ Project to create one, then + New " +
+                    "side chat inside it: the new chat saves " +
+                    "into that project by itself and opens in " +
+                    "the right account. Paste link adds an " +
+                    "existing side chat, and decision notes " +
+                    "keep what you decided and why."
+            )
+        ),
+        TourStep(
+            s(
+                "6. Room & broadcast (Supabase kamu)",
+                "6. Room & broadcast (your Supabase)"
+            ),
+            s(
+                "Di tab Setelan ini ada Room & broadcast: " +
+                    "ruang chat bersama untuk kamu dan " +
+                    "anggota/bot lain, berjalan di project " +
+                    "Supabase milikmu sendiri (gratis). Isi " +
+                    "Supabase URL + anon/publishable key dari " +
+                    "dashboard Supabase, jalankan schema.sql " +
+                    "roomchat sekali di SQL Editor, lalu buat " +
+                    "room atau gabung pakai link undangan. " +
+                    "Jangan pernah pakai secret/service_role " +
+                    "key — kunci itu ditolak di sini. " +
+                    "Lampiran room maks 25 MB per file " +
+                    "(gambar maks 8 MB); file lebih besar " +
+                    "kirim sebagai link Drive.",
+                "This Settings tab holds Room & broadcast: " +
+                    "a shared chat space for you and other " +
+                    "members/bots, running on your own " +
+                    "Supabase project (free). Fill in the " +
+                    "Supabase URL + anon/publishable key from " +
+                    "the Supabase dashboard, run the roomchat " +
+                    "schema.sql once in the SQL Editor, then " +
+                    "create a room or join with an invite " +
+                    "link. Never use the secret/service_role " +
+                    "key — it is rejected here. Room " +
+                    "attachments are up to 25 MB each (images " +
+                    "up to 8 MB); send bigger files as a " +
+                    "Drive link."
+            )
+        ),
+        TourStep(
+            s(
+                "7. Sisa token/kuota: cek di desktop",
+                "7. Remaining token/quota: check on desktop"
+            ),
+            s(
+                "Jujur saja: aplikasi Android ini tidak " +
+                    "menampilkan sisa token/kuota akun, dan " +
+                    "tidak mengarang angka — tidak ada jalur " +
+                    "resmi untuk membacanya dari sini. Menu " +
+                    "… akun lalu Info akun di daftar Akun ini " +
+                    "menyebut hal yang sama. Untuk angka " +
+                    "aslinya, buka Muse Deck desktop bagian " +
+                    "Usage, atau halaman akun Muse itu " +
+                    "sendiri.",
+                "Honestly: this Android app does not show " +
+                    "an account's remaining token/quota, and " +
+                    "it does not invent numbers — there is no " +
+                    "official way to read them from here. An " +
+                    "account's … menu, then Account info, on " +
+                    "this Accounts list says the same. For " +
+                    "the real numbers, open Muse Deck desktop " +
+                    "under Usage, or the Muse account page " +
+                    "itself."
+            )
+        ),
+        TourStep(
+            s("8. Privasi + switch VPN", "8. Privacy + the VPN switch"),
             s(
                 "Tab Privasi berisi kartu rute, status, IP, dan " +
                     "switch VPN yang dilingkari biru. VPN tidak " +
@@ -15753,7 +15996,7 @@ class MainActivity : AppCompatActivity() {
             )
         ),
         TourStep(
-            s("6. File, Setelan, lalu selesai", "6. Files, Settings, then done"),
+            s("9. File, Setelan, lalu selesai", "9. Files, Settings, then done"),
             s(
                 "Tab File berisi daftar unduhanmu (nama + folder tujuan selalu disebut). Tab Setelan " +
                     "ini berisi semuanya: Jalur internet, " +
@@ -15941,55 +16184,55 @@ class MainActivity : AppCompatActivity() {
             s("Lanjut", "Next")
         }
         // Tunjuk elemen nyata: tab berpindah mengikuti
-        // langkah, kartu tour selalu di atas.
+        // langkah, kartu tour selalu di atas. Pemetaan
+        // langkah -> target murni + teruji di UiLanguage.kt
+        // (firstRunTourTarget/whatsNewTourTarget) supaya
+        // sorotan tidak menunjuk layar yang salah dari teksnya.
         clearTourHighlight()
-        if (tourMode == TourMode.WHATS_NEW) {
-            when (tourStepIndex) {
-                0 -> {
-                    showTab(DeckTab.CHAT)
-                    routeChip?.let { highlightTourTarget(it) }
-                }
-                1 -> {
-                    openHub(HubFilter.ALL)
-                    hubChipsRow?.let { highlightTourTarget(it) }
-                }
-                2 -> {
-                    showTab(DeckTab.PRIVACY)
-                    routeCard?.let { highlightTourTarget(it) }
-                }
-                else -> {
-                    // Shortcut akun + room replies: the account
-                    // list is where the shortcut menu lives.
-                    openHub(HubFilter.ALL)
-                    hubListView?.let { highlightTourTarget(it) }
-                }
-            }
+        val target = if (tourMode == TourMode.WHATS_NEW) {
+            whatsNewTourTarget(tourStepIndex)
         } else {
-            when (tourStepIndex) {
-                0 -> {
-                    showTab(DeckTab.CHAT)
-                    routeChip?.let { highlightTourTarget(it) }
-                }
-                1 -> {
-                    openHub(HubFilter.ALL)
-                    hubListView?.let { highlightTourTarget(it) }
-                }
-                2 -> {
-                    openHub(HubFilter.ALL)
-                    addAccountBtn?.let { highlightTourTarget(it) }
-                }
-                3 -> {
-                    openHub(HubFilter.ALL)
-                    hubChipsRow?.let { highlightTourTarget(it) }
-                }
-                4 -> {
-                    showTab(DeckTab.PRIVACY)
-                    highlightTourTarget(vpnSwitch)
-                }
-                else -> {
-                    showTab(DeckTab.SETTINGS)
-                    settingsPage?.let { highlightTourTarget(it) }
-                }
+            // Irisan topik: posisi di irisan -> indeks asli,
+            // supaya sorotan menunjuk layar langkah itu
+            // (Room=Setelan, Project=tab Project,
+            // Token=daftar Akun), bukan langkah 0.
+            val originalIndex =
+                tourStepIndices?.getOrNull(tourStepIndex)
+                    ?: tourStepIndex
+            firstRunTourTarget(originalIndex)
+        }
+        when (target) {
+            TourTarget.CHAT_ROUTE -> {
+                showTab(DeckTab.CHAT)
+                routeChip?.let { highlightTourTarget(it) }
+            }
+            TourTarget.ACCOUNTS_LIST -> {
+                openHub(HubFilter.ALL)
+                hubListView?.let { highlightTourTarget(it) }
+            }
+            TourTarget.ADD_ACCOUNT -> {
+                openHub(HubFilter.ALL)
+                addAccountBtn?.let { highlightTourTarget(it) }
+            }
+            TourTarget.DECISION_CHIPS -> {
+                openHub(HubFilter.ALL)
+                hubChipsRow?.let { highlightTourTarget(it) }
+            }
+            TourTarget.PROJECTS -> {
+                showTab(DeckTab.PROJECTS)
+                projectsPage?.let { highlightTourTarget(it) }
+            }
+            TourTarget.SETTINGS -> {
+                showTab(DeckTab.SETTINGS)
+                settingsPage?.let { highlightTourTarget(it) }
+            }
+            TourTarget.PRIVACY_VPN -> {
+                showTab(DeckTab.PRIVACY)
+                highlightTourTarget(vpnSwitch)
+            }
+            TourTarget.PRIVACY_ROUTE -> {
+                showTab(DeckTab.PRIVACY)
+                routeCard?.let { highlightTourTarget(it) }
             }
         }
         tourOverlay?.bringToFront()
@@ -16014,6 +16257,7 @@ class MainActivity : AppCompatActivity() {
         clearTourHighlight()
         tourOverlay?.let { (it.parent as? ViewGroup)?.removeView(it) }
         tourOverlay = null
+        tourStepIndices = null
         showTab(DeckTab.CHAT)
         if (tourMode == TourMode.FIRST_RUN) {
             // Pengguna baru sudah dapat fitur yang sama di tour
@@ -17087,6 +17331,7 @@ class MainActivity : AppCompatActivity() {
         popupDialog?.setOnDismissListener(null)
         popupDialog?.dismiss()
         popupDialog = null
+        popupWebView?.let { pausedWebViews.remove(it) }
         popupWebView?.destroy()
         popupWebView = null
         popupAccountId = null
@@ -18520,6 +18765,7 @@ class MainActivity : AppCompatActivity() {
         if (popupAccountId == account.id) closePopup()
         webViews.remove(account.id)?.let { web ->
             (web.parent as? ViewGroup)?.removeView(web)
+            pausedWebViews.remove(web)
             web.destroy()
         }
         isolationHandlers.keys.removeAll { it !in webViews.values }
@@ -18786,8 +19032,10 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     toast(
                         s(
-                            "Import gagal: ${e.message ?: "alasan tidak dikenal"}",
-                            "Import failed: " + localizeErrorMessage(e.message, uiLang)
+                            "Import gagal. " +
+                                localizeErrorMessage(e.message, uiLang),
+                            "Import failed. " +
+                                localizeErrorMessage(e.message, uiLang)
                         )
                     )
                 }
@@ -19006,9 +19254,10 @@ class MainActivity : AppCompatActivity() {
                     dispatch(
                         VpnEvent.ConnectFail(
                             s(
-                                "Gagal menyambung: ${e.message ?: "alasan tidak dikenal"}. " +
-                                    "Trafik tetap diblokir.",
-                                "Failed to connect: " +
+                                "Gagal menyambung. " +
+                                    localizeErrorMessage(e.message, uiLang) +
+                                    " Trafik tetap diblokir.",
+                                "Failed to connect. " +
                                     localizeErrorMessage(e.message, uiLang) +
                                     " Traffic stays blocked."
                             )

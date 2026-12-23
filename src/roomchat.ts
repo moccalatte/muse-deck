@@ -11,7 +11,7 @@
 // message id so new messages append without scroll jumps.
 // Broadcast injects into On accounts one at a time.
 import { invoke } from "@tauri-apps/api/core";
-import { getUiLanguage, t } from "./i18n";
+import { getUiLanguage, plainErrorText, t } from "./i18n";
 
 export interface RoomEntry {
   room: string; token: string; name: string; title: string;
@@ -1055,9 +1055,23 @@ export function isSchemaOutdated(e: unknown): boolean {
   return e instanceof RpcError &&
     (e.status === 404 || /could not find the function|pgrst202|schema cache/i.test(e.detail));
 }
+/** Display gate for room-server errors: the raw Postgres /
+ *  PostgREST message (English, often technical — statement
+ *  timeout, duplicate key, permission denied, invalid token,
+ *  room closed) is matched, never shown. plainErrorText returns
+ *  the plain sentence in the UI language; the HTTP status is
+ *  only a fallback when the message itself maps to nothing. */
 function friendly(e: unknown): string {
   if (isSchemaOutdated(e)) return t("roomSchemaOutdated");
-  return e instanceof Error ? e.message : String(e);
+  if (e instanceof RpcError && e.status === 0) return t("errNetwork");
+  const plain = plainErrorText(e);
+  if (plain !== t("somethingWrong")) return plain;
+  if (e instanceof RpcError) {
+    if (e.status === 401 || e.status === 403) return t("errPermission");
+    if (e.status === 429) return t("errTooMany");
+    if (e.status >= 500) return t("errServer");
+  }
+  return plain;
 }
 
 /** Per-kind RPC deadline. Poll/presence/etc. stay short: a hung
@@ -1117,7 +1131,10 @@ async function rpc(store: RoomStore, fn: string, body: Record<string, unknown>) 
     // pollBusy/upload with it — hanging forever.
     text = await res.text();
   } catch (e) {
-    throw new RpcError(0, t("roomNetFail", { error: String(e instanceof Error ? e.message : e) }));
+    // Status 0 = never reached the server. The detail stays a
+    // sentinel: raw fetch/AbortError text must not reach the UI
+    // (friendly() maps status 0 to the plain network sentence).
+    throw new RpcError(0, "network");
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
@@ -1714,6 +1731,30 @@ export function playChime(id: string, ctx?: AudioLike | null): boolean {
   }
 }
 
+/** Offline poll backoff: 4 s, 8 s, 16 s, 32 s, then capped at
+ *  60 s. A dead network / 500ing server must not be retried at
+ *  the full 4 s poll rate forever; the first success resets the
+ *  streak. Exported pure for the QA sweep. */
+export function pollBackoffMs(failStreak: number): number {
+  if (failStreak <= 0) return 0;
+  return Math.min(60_000, 4_000 * 2 ** (failStreak - 1));
+}
+
+/** Hidden-window poll cadence. A hidden window (tray/minimized)
+ *  must not kill room work that exists precisely for when the
+ *  user is not looking: seated-account standby (bridge on:
+ *  heartbeat/presence), room notifications, and the broadcast
+ *  count. It only slows that work down — 30 s instead of the
+ *  visible 4 s tick. Polling stops while hidden only when
+ *  nothing is owed: bridge off AND notifications muted for that
+ *  room. Exported pure for the QA sweep. */
+export const HIDDEN_POLL_INTERVAL_MS = 30_000;
+export function hiddenRoomPollAllowed(
+  bridgeOn: boolean, notifyMode: RoomNotifyMode,
+): boolean {
+  return bridgeOn || notifyMode !== "mute";
+}
+
 export function initRoomchat(getAccounts: () => Array<{ id: string; name: string; sleeping: boolean; active?: boolean }>, toast: (m: string) => void) {
   const store = loadStore();
   let members: MemberInfo[] = [];
@@ -1725,6 +1766,19 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
   let info: RoomInfo | null = null;
   let schemaOutdated = false;
   let lastInfoTry = 0;
+  let lastTaskTry = 0;
+  // Poll failure backoff (see pollBackoffMs): while offline the
+  // 4 s tick still fires, but poll/backgroundPollRooms return
+  // until their next-at time instead of hammering the network.
+  let pollFailStreak = 0;
+  let nextPollAt = 0;
+  let bgFailStreak = 0;
+  let nextBgAt = 0;
+  // Hidden-window throttle (see HIDDEN_POLL_INTERVAL_MS): the
+  // 4 s tick keeps firing, eligible rooms poll at most every
+  // 30 s while hidden, ineligible rooms not at all.
+  let nextHiddenPollAt = 0;
+  let nextHiddenBgAt = 0;
   let lastMessageId = 0;
   let pollBusy = false;
   // Quoted reply being composed (real server reply_to, never a
@@ -1745,7 +1799,16 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
   let tasksSig = "";
   let roomListSig = "";
 
-  const persist = () => localStorage.setItem(LS, JSON.stringify(store));
+  // Persist only on change: poll() runs every 4 s and used to
+  // rewrite the whole store to localStorage every cycle even
+  // when room_info returned identical title/mode/role/closed.
+  let lastPersisted = localStorage.getItem(LS) ?? "";
+  const persist = () => {
+    const json = JSON.stringify(store);
+    if (json === lastPersisted) return;
+    localStorage.setItem(LS, json);
+    lastPersisted = json;
+  };
   const active = (): RoomEntry | null =>
     store.rooms.find((e) => entryKey(e) === store.active) ?? null;
   // Bridge config lives up here: member rendering needs it to
@@ -1801,9 +1864,14 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     } catch { return normalizeRoomNotifyStore(null); }
   };
   const notifyStore = loadNotifyStore();
+  let lastPersistedNotify = localStorage.getItem(LS_NOTIFY) ?? "";
   const persistNotify = () => {
-    try { localStorage.setItem(LS_NOTIFY, JSON.stringify(notifyStore)); }
-    catch { /* storage full/blocked: state stays in memory */ }
+    const json = JSON.stringify(notifyStore);
+    if (json === lastPersistedNotify) return;
+    try {
+      localStorage.setItem(LS_NOTIFY, json);
+      lastPersistedNotify = json;
+    } catch { /* storage full/blocked: state stays in memory */ }
   };
   const coalescer = new NotificationCoalescer();
   let notifyFlushTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1934,19 +2002,32 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
    *  cap) so many rooms stay cheap; one dead room never blocks the
    *  rest. Baseline rooms page deeper, silently, until caught up. */
   async function backgroundPollRooms() {
+    if (Date.now() < nextBgAt) return;
     if (bgBusy || !store.url || !store.anon || !store.rooms.length) return;
+    const panelVisible = !$("panel-room").classList.contains("hidden");
+    let targets = store.rooms.filter((entry) =>
+      !(entryKey(entry) === store.active &&
+        (panelVisible || bridgeCfg(entry).on)));
+    if (document.hidden) {
+      // Hidden slows notifications/standby down, never kills
+      // them: only rooms with bridge off AND notifications muted
+      // stop; the rest poll on the hidden cadence.
+      targets = targets.filter((entry) => hiddenRoomPollAllowed(
+        bridgeCfg(entry).on,
+        effectiveRoomNotifyMode(notifyStore.prefs, entryKey(entry))));
+      if (!targets.length) return;
+      if (Date.now() < nextHiddenBgAt) return;
+      nextHiddenBgAt = Date.now() + HIDDEN_POLL_INTERVAL_MS;
+    }
+    if (!targets.length) return;
     bgBusy = true;
     try {
-      const panelVisible = !$("panel-room").classList.contains("hidden");
-      const targets = store.rooms.filter((entry) =>
-        !(entryKey(entry) === store.active &&
-          (panelVisible || bridgeCfg(entry).on)));
-      if (!targets.length) return;
       const cap = 8;
       const start = bgRotate % targets.length;
       const slice = [...targets.slice(start), ...targets.slice(0, start)]
         .slice(0, cap);
       bgRotate = start + slice.length;
+      let bgFailures = 0;
       for (const entry of slice) {
         if (!store.rooms.includes(entry)) continue;
         try {
@@ -1971,7 +2052,18 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
             if (batch.length < 100 || maxId === after) break;
             after = maxId;
           }
-        } catch { /* this room retries next cycle; others continue */ }
+        } catch {
+          // One dead room never blocks the rest; it retries on a
+          // later cycle, backed off if every room failed (offline).
+          bgFailures++;
+        }
+      }
+      if (slice.length && bgFailures === slice.length) {
+        bgFailStreak++;
+        nextBgAt = Date.now() + pollBackoffMs(bgFailStreak);
+      } else if (slice.length) {
+        bgFailStreak = 0;
+        nextBgAt = 0;
       }
       renderRoomList();
     } finally { bgBusy = false; }
@@ -2528,7 +2620,7 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     clearAttachments();
     members = []; tasks = []; info = null;
     membersSig = ""; tasksSig = ""; roomListSig = "";
-    lastMessageId = 0; lastHeartbeat = 0; lastInfoTry = 0;
+    lastMessageId = 0; lastHeartbeat = 0; lastInfoTry = 0; lastTaskTry = 0;
     clearInvite();
     const adv = document.getElementById("room-advanced") as HTMLDetailsElement | null;
     if (adv) adv.open = false;
@@ -3790,6 +3882,19 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
   async function poll(force = false) {
     const entry = active();
     if (pollBusy || !store.url || !store.anon || !entry) return;
+    // Hidden window: standby (bridge on) and notifications keep
+    // polling on the slower hidden cadence; only bridge-off +
+    // muted stops. Explicit actions (force) always poll, and
+    // the visibilitychange return polls immediately.
+    if (!force && document.hidden) {
+      if (!hiddenRoomPollAllowed(bridgeCfg(entry).on,
+          effectiveRoomNotifyMode(notifyStore.prefs, entryKey(entry)))) {
+        return;
+      }
+      if (Date.now() < nextHiddenPollAt) return;
+      nextHiddenPollAt = Date.now() + HIDDEN_POLL_INTERVAL_MS;
+    }
+    if (!force && Date.now() < nextPollAt) return;
     if (!force && !bridgeCfg(entry).on && $("panel-room").classList.contains("hidden")) return;
     pollBusy = true;
     const stillActive = () => active() === entry;
@@ -3813,13 +3918,22 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
       // Room info drives title/mode/closed/role/turn/members. On an
       // old schema it 404s: say so plainly (re-run schema.sql) and
       // fall back to presence so chat keeps working meanwhile.
-      if (!schemaOutdated || force || Date.now() - lastInfoTry > 30000) {
+      // room_info + task_list are throttled to 20 s (30 s retry
+      // while the schema is known old): the 4 s tick only needs
+      // roomchat_check for new messages. Members/turn/tasks
+      // lagging <=20 s is the trade; explicit actions force.
+      if (force || Date.now() - lastInfoTry > (schemaOutdated ? 30000 : 20000)) {
         lastInfoTry = Date.now();
         try {
           const data = await rpc(store, "roomchat_room_info", auth(entry)) as RoomInfo;
           if (!stillActive()) return;
           info = data;
           schemaOutdated = false;
+          const entryChanged =
+            (data.title !== undefined && data.title !== entry.title) ||
+            (!!data.mode && data.mode !== entry.mode) ||
+            (!!data.role && data.role !== entry.role) ||
+            (data.closed !== undefined && data.closed !== entry.closed);
           if (data.title !== undefined) entry.title = data.title;
           if (data.mode) entry.mode = data.mode;
           if (data.role) entry.role = data.role;
@@ -3840,8 +3954,7 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
               } catch { /* keep room_info labels; next poll retries */ }
             }
           }
-          persist();
-          roomListSig = "";
+          if (entryChanged) { persist(); roomListSig = ""; }
         } catch (e) {
           if (!stillActive()) return;
           // Room info must never block the message stream: on any
@@ -3882,17 +3995,25 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
       }
       // Tasks are decoration next to the stream: their failure
       // (old schema, timeout) must not mark a live room dead.
-      try {
-        const taskData = await rpc(store, "roomchat_task_list",
-          { ...auth(entry), p_status: null }) as { tasks: RoomTask[] };
-        if (!stillActive()) return;
-        tasks = taskData.tasks || [];
-      } catch { /* keep last tasks; next poll retries */ }
+      if (force || Date.now() - lastTaskTry > 20000) {
+        lastTaskTry = Date.now();
+        try {
+          const taskData = await rpc(store, "roomchat_task_list",
+            { ...auth(entry), p_status: null }) as { tasks: RoomTask[] };
+          if (!stillActive()) return;
+          tasks = taskData.tasks || [];
+        } catch { /* keep last tasks; throttled retry */ }
+      }
+      pollFailStreak = 0;
+      nextPollAt = 0;
       if (connState !== "ok") connState = "ok";
       renderAll();
     } catch {
       // Polling stays quiet; explicit actions surface errors. The
       // pill still tells the truth that the stream is not live.
+      // Back off instead of retrying offline at the 4 s rate.
+      pollFailStreak++;
+      nextPollAt = Date.now() + pollBackoffMs(pollFailStreak);
       if (connState === "ok") { connState = "saved"; renderConn(); }
     } finally { pollBusy = false; }
   }
@@ -4845,6 +4966,10 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
   });
 
   window.setInterval(() => {
+    // No hidden early-return here: poll/backgroundPollRooms gate
+    // themselves (bridge-off + muted stops, the rest throttles),
+    // and the broadcast count must stay honest while hidden so
+    // it is right the moment the window returns.
     void poll();
     void backgroundPollRooms();
     // Returning focus to the open room clears its unread badge even
@@ -4873,6 +4998,20 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     renderFindBar();
     if (attachments.length) renderAttachments();
   }).observe(document.documentElement, { attributes: true, attributeFilter: ["lang"] });
+
+  // Returning from tray/minimized: poll now instead of waiting
+  // out the tick, the hidden cadence, or an offline backoff
+  // earned while hidden; refresh the broadcast count too.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    nextPollAt = 0;
+    nextBgAt = 0;
+    nextHiddenPollAt = 0;
+    nextHiddenBgAt = 0;
+    updateBroadcastCount();
+    void poll();
+    void backgroundPollRooms();
+  });
 
   // Rooms that no longer exist must not keep badges or mutes.
   pruneRoomNotifyStore(notifyStore, store.rooms.map(entryKey));

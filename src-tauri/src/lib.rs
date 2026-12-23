@@ -953,28 +953,17 @@ fn snapshot(app: &AppHandle) -> Snapshot {
 fn emit_state(app: &AppHandle) {
     let snap = snapshot(app);
     if let Some(tray) = app.tray_by_id("main") {
-        let status = if snap.locked {
-            "Muse Deck — locked".to_string()
-        } else {
-            match snap.phase {
-                Phase::Connected => format!(
-                    "Muse Deck — {} connected{}",
-                    match snap.route.kind_label() {
-                        "manual" => "proxy",
-                        "xray" => "VLESS/VMess",
-                        "ssh" => "SSH tunnel",
-                        _ => "VPN",
-                    },
-                    snap.public_ip
-                        .as_deref()
-                        .map(|ip| format!(" ({ip})"))
-                        .unwrap_or_default()
-                ),
-                Phase::Connecting => "Muse Deck — connecting…".to_string(),
-                Phase::Failed => "Muse Deck — route blocked (fail-closed)".to_string(),
-                Phase::Off => "Muse Deck — Direct".to_string(),
-            }
-        };
+        let status = tray_tooltip(
+            if snap.ui_language.as_deref() == Some("id") {
+                "id"
+            } else {
+                "en"
+            },
+            snap.locked,
+            snap.phase,
+            snap.route.kind_label(),
+            snap.public_ip.as_deref(),
+        );
         let _ = tray.set_tooltip(Some(status));
     }
     let _ = app.emit("state-changed", snap);
@@ -1779,11 +1768,19 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
 /// Returns the labels that already existed, so callers can reload those
 /// after a route change without double-loading fresh ones.
 fn ensure_account_webviews(app: &AppHandle) -> Result<Vec<String>, String> {
-    let accounts = {
+    let (mut accounts, active_account_id) = {
         let state = app.state::<AppState>();
         let store = state.store.lock().unwrap();
-        store.state.accounts.clone()
+        (
+            store.state.accounts.clone(),
+            store.state.active_account_id.clone(),
+        )
     };
+    // Active account first: at startup every awake account loads, but
+    // the visible one must not queue behind background accounts.
+    // Awake accounts stay loaded by design (radar/broadcast); Sleep
+    // is the user's RAM control.
+    accounts.sort_by_key(|a| Some(&a.id) != active_account_id.as_ref());
     let mut existing = Vec::new();
     for account in &accounts {
         if account.sleeping {
@@ -1817,22 +1814,37 @@ fn hide_account_webviews(app: &AppHandle) {
         let store = state.store.lock().unwrap();
         store.state.accounts.clone()
     };
+    // Collect first, persist once after the loop: save_state is a
+    // full pretty-JSON atomic write, and this runs on every
+    // modal/lock/route hide — per account it was N full writes,
+    // even when no last_url had actually changed.
+    let mut last_urls: Vec<(String, String)> = Vec::new();
     for account in &accounts {
         if let Some(webview) = app.get_webview(&account_label(&account.id)) {
             if let Ok(url) = webview.url() {
                 if is_account_page_url(&url) {
-                    let state = app.state::<AppState>();
-                    let mut store = state.store.lock().unwrap();
-                    if let Some(stored) =
-                        store.state.accounts.iter_mut().find(|a| a.id == account.id)
-                    {
-                        stored.last_url = Some(url.to_string());
-                    }
-                    let _ = store.save_state();
+                    last_urls.push((account.id.clone(), url.to_string()));
                 }
             }
             let _ = webview.hide();
         }
+    }
+    if last_urls.is_empty() {
+        return;
+    }
+    let state = app.state::<AppState>();
+    let mut store = state.store.lock().unwrap();
+    let mut changed = false;
+    for (id, url) in last_urls {
+        if let Some(stored) = store.state.accounts.iter_mut().find(|a| a.id == id) {
+            if stored.last_url.as_deref() != Some(url.as_str()) {
+                stored.last_url = Some(url);
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        let _ = store.save_state();
     }
 }
 
@@ -1965,6 +1977,102 @@ fn ui_lang(store: &Store) -> &'static str {
     match store.state.ui_language.as_deref() {
         Some("id") => "id",
         _ => "en",
+    }
+}
+
+/// Tray menu labels in the app UI language: show / toggle VPN /
+/// lock now / quit. The tray is shell UI, so it follows
+/// ui_language like every other shell string — never the
+/// privacy-isolation language pages see.
+fn tray_labels(lang: &str) -> [&'static str; 4] {
+    if lang == "id" {
+        [
+            "Tampilkan Muse Deck",
+            "Nyalakan atau matikan VPN",
+            "Kunci sekarang",
+            "Keluar",
+        ]
+    } else {
+        ["Show Muse Deck", "Toggle VPN", "Lock now", "Quit"]
+    }
+}
+
+/// Tray tooltip in the app UI language.
+fn tray_tooltip(
+    lang: &str,
+    locked: bool,
+    phase: Phase,
+    route_kind: &str,
+    public_ip: Option<&str>,
+) -> String {
+    let id = lang == "id";
+    if locked {
+        return if id {
+            "Muse Deck — terkunci".to_string()
+        } else {
+            "Muse Deck — locked".to_string()
+        };
+    }
+    match phase {
+        Phase::Connected => format!(
+            "Muse Deck — {} {}{}",
+            match route_kind {
+                "manual" => "proxy",
+                "xray" => "VLESS/VMess",
+                "ssh" => {
+                    if id {
+                        "tunnel SSH"
+                    } else {
+                        "SSH tunnel"
+                    }
+                }
+                _ => "VPN",
+            },
+            if id { "tersambung" } else { "connected" },
+            public_ip.map(|ip| format!(" ({ip})")).unwrap_or_default()
+        ),
+        Phase::Connecting => {
+            if id {
+                "Muse Deck — menyambung…".to_string()
+            } else {
+                "Muse Deck — connecting…".to_string()
+            }
+        }
+        Phase::Failed => {
+            if id {
+                "Muse Deck — rute diblokir (fail-closed)".to_string()
+            } else {
+                "Muse Deck — route blocked (fail-closed)".to_string()
+            }
+        }
+        Phase::Off => {
+            if id {
+                "Muse Deck — langsung tanpa VPN".to_string()
+            } else {
+                "Muse Deck — Direct".to_string()
+            }
+        }
+    }
+}
+
+fn build_tray_menu(app: &AppHandle, lang: &str) -> Option<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem};
+    let labels = tray_labels(lang);
+    let show = MenuItem::with_id(app, "show", labels[0], true, None::<&str>).ok()?;
+    let toggle = MenuItem::with_id(app, "toggle-vpn", labels[1], true, None::<&str>).ok()?;
+    let lock = MenuItem::with_id(app, "lock", labels[2], true, None::<&str>).ok()?;
+    let quit = MenuItem::with_id(app, "quit", labels[3], true, None::<&str>).ok()?;
+    Menu::with_items(app, &[&show, &toggle, &lock, &quit]).ok()
+}
+
+/// Re-label the live tray menu after a UI-language change.
+/// Best-effort like tray creation: no tray (e.g. Linux without a
+/// StatusNotifier host) is a no-op, never an error path.
+fn refresh_tray_menu(app: &AppHandle, lang: &str) {
+    if let Some(tray) = app.tray_by_id("main") {
+        if let Some(menu) = build_tray_menu(app, lang) {
+            let _ = tray.set_menu(Some(menu));
+        }
     }
 }
 
@@ -4985,12 +5093,16 @@ fn clamp_bounds(x: f64, y: f64, width: f64, height: f64, inner_w: f64, inner_h: 
 async fn set_ui_language(app: AppHandle, language: String) -> Result<Snapshot, String> {
     let state = app.state::<AppState>();
     let mut store = state.store.lock().unwrap();
-    store.state.ui_language = Some(match language.as_str() {
-        "id" => "id".to_string(),
-        _ => "en".to_string(),
-    });
+    let lang = match language.as_str() {
+        "id" => "id",
+        _ => "en",
+    };
+    store.state.ui_language = Some(lang.to_string());
     store.save_state()?;
     drop(store);
+    // Tray menu + tooltip follow the UI language live, not only
+    // at the next restart (emit_state re-labels the tooltip).
+    refresh_tray_menu(&app, lang);
     emit_state(&app);
     Ok(snapshot(&app))
 }
@@ -6741,6 +6853,7 @@ pub fn run() {
             let initial_route = store.state.route.clone();
             let start_locked = store.state.lock_enabled && store.state.lock_hash.is_some();
             let initial_hotkey = store.state.hotkey.clone();
+            let initial_ui_lang = ui_lang(&store);
             // The forwarder starts Blocked; the restored route must be
             // verified before any account traffic flows.
             let forwarder = match Forwarder::start() {
@@ -6916,30 +7029,23 @@ pub fn run() {
             // Tray icon: best-effort. On Linux it may be unavailable
             // (no StatusNotifier host) — degrade honestly, never crash.
             {
-                use tauri::menu::{Menu, MenuItem};
                 use tauri::tray::TrayIconBuilder;
-                let show = MenuItem::with_id(app, "show", "Show Muse Deck", true, None::<&str>);
-                let toggle = MenuItem::with_id(app, "toggle-vpn", "Toggle VPN", true, None::<&str>);
-                let lock = MenuItem::with_id(app, "lock", "Lock now", true, None::<&str>);
-                let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>);
-                if let (Ok(show), Ok(toggle), Ok(lock), Ok(quit)) = (show, toggle, lock, quit) {
-                    if let Ok(menu) = Menu::with_items(app, &[&show, &toggle, &lock, &quit]) {
-                        let mut tray = TrayIconBuilder::with_id("main")
-                            .menu(&menu)
-                            .tooltip("Muse Deck")
-                            .on_menu_event(|app, event| match event.id().as_ref() {
-                                "show" => show_main_window(app),
-                                "toggle-vpn" => toggle_vpn(app),
-                                "lock" => lock_app(app),
-                                "quit" => app.exit(0),
-                                _ => {}
-                            });
-                        if let Some(icon) = app.default_window_icon().cloned() {
-                            tray = tray.icon(icon);
-                        }
-                        if let Err(e) = tray.build(app) {
-                            eprintln!("tray icon unavailable: {e}");
-                        }
+                if let Some(menu) = build_tray_menu(app.handle(), initial_ui_lang) {
+                    let mut tray = TrayIconBuilder::with_id("main")
+                        .menu(&menu)
+                        .tooltip("Muse Deck")
+                        .on_menu_event(|app, event| match event.id().as_ref() {
+                            "show" => show_main_window(app),
+                            "toggle-vpn" => toggle_vpn(app),
+                            "lock" => lock_app(app),
+                            "quit" => app.exit(0),
+                            _ => {}
+                        });
+                    if let Some(icon) = app.default_window_icon().cloned() {
+                        tray = tray.icon(icon);
+                    }
+                    if let Err(e) = tray.build(app) {
+                        eprintln!("tray icon unavailable: {e}");
                     }
                 }
             }
@@ -7211,6 +7317,45 @@ mod tests {
         register_room_notification_target(&mut targets, 70, "room-x".into());
         assert_eq!(targets.len(), 64);
         assert_eq!(targets.get(&70).map(String::as_str), Some("room-x"));
+    }
+
+    #[test]
+    fn tray_text_follows_ui_language() {
+        assert_eq!(
+            tray_labels("en"),
+            ["Show Muse Deck", "Toggle VPN", "Lock now", "Quit"]
+        );
+        assert_eq!(
+            tray_labels("id"),
+            [
+                "Tampilkan Muse Deck",
+                "Nyalakan atau matikan VPN",
+                "Kunci sekarang",
+                "Keluar"
+            ]
+        );
+        // Unknown/absent language falls back to English, like ui_lang.
+        assert_eq!(tray_labels("fr"), tray_labels("en"));
+        assert_eq!(
+            tray_tooltip("id", true, Phase::Connected, "vpn", Some("1.2.3.4")),
+            "Muse Deck — terkunci"
+        );
+        assert_eq!(
+            tray_tooltip("id", false, Phase::Connected, "ssh", Some("1.2.3.4")),
+            "Muse Deck — tunnel SSH tersambung (1.2.3.4)"
+        );
+        assert_eq!(
+            tray_tooltip("en", false, Phase::Connected, "vpn", None),
+            "Muse Deck — VPN connected"
+        );
+        assert_eq!(
+            tray_tooltip("id", false, Phase::Off, "direct", None),
+            "Muse Deck — langsung tanpa VPN"
+        );
+        assert_eq!(
+            tray_tooltip("en", false, Phase::Failed, "vpn", None),
+            "Muse Deck — route blocked (fail-closed)"
+        );
     }
 
     #[test]

@@ -228,6 +228,81 @@ class RoomchatTest {
     }
 
     @Test
+    fun `attachment limits note and errors plain EN ID`() {
+        assertEquals(25, MAX_ATTACHMENT_MB)
+        assertEquals(8, MAX_IMAGE_ATTACHMENT_MB)
+        val noteId = attachmentLimitNote(indonesian = true)
+        assertTrue(noteId.contains("maks 25 MB"))
+        assertTrue(noteId.contains("gambar maks 8 MB"))
+        assertTrue(noteId.contains("Google Drive"))
+        assertTrue(noteId.contains("link-nya di room"))
+        val noteEn = attachmentLimitNote(indonesian = false)
+        assertTrue(noteEn.contains("up to 25 MB"))
+        assertTrue(noteEn.contains("images up to 8 MB"))
+        assertTrue(noteEn.contains("Google Drive"))
+        assertTrue(noteEn.contains("send its link in the room"))
+
+        val imgId = attachmentTooBigMessage(
+            "besar.png", image = true, indonesian = true
+        )
+        assertTrue(imgId.contains("besar.png"))
+        assertTrue(imgId.contains("lebih dari 8 MB"))
+        assertTrue(imgId.contains("Google Drive"))
+        val imgEn = attachmentTooBigMessage(
+            "big.png", image = true, indonesian = false
+        )
+        assertTrue(imgEn.contains("image over 8 MB"))
+        assertTrue(imgEn.contains("Google Drive"))
+
+        val fileId = attachmentTooBigMessage(
+            "video.mp4", image = false, indonesian = true
+        )
+        assertTrue(fileId.contains("lebih dari 25 MB"))
+        assertTrue(fileId.contains("link-nya di room"))
+        val fileEn = attachmentTooBigMessage(
+            "video.mp4", image = false, indonesian = false
+        )
+        assertTrue(fileEn.contains("file over 25 MB"))
+        assertTrue(fileEn.contains("send its link in the room"))
+
+        assertTrue(
+            attachmentDownloadTooBigMessage("x.zip", true)
+                .contains("Google Drive/link")
+        )
+        assertTrue(
+            attachmentDownloadTooBigMessage("x.zip", false)
+                .contains("Google Drive/a link")
+        )
+
+        // Tepat di batas lolos; 1 byte di atasnya ditolak.
+        assertEquals(
+            MediaVerdict.OK,
+            validateMediaSelection(
+                "pas.png", "image/png", 8L * 1024 * 1024
+            ).verdict
+        )
+        assertEquals(
+            MediaVerdict.TOO_BIG_IMAGE,
+            validateMediaSelection(
+                "pas.png", "image/png", 8L * 1024 * 1024 + 1
+            ).verdict
+        )
+        assertEquals(
+            MediaVerdict.OK,
+            validateMediaSelection(
+                "pas.zip", "application/zip", 25L * 1024 * 1024
+            ).verdict
+        )
+        assertEquals(
+            MediaVerdict.TOO_BIG_VIDEO,
+            validateMediaSelection(
+                "pas.zip", "application/zip",
+                25L * 1024 * 1024 + 1
+            ).verdict
+        )
+    }
+
+    @Test
     fun `media meta always renders a card`() {
         val meta = parseMediaMeta(
             JSONObject(

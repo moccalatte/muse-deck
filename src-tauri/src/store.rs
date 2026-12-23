@@ -472,6 +472,11 @@ pub struct Store {
     pub fresh_install: bool,
     vault: VaultFile,
     vault_key: Option<[u8; 32]>,
+    /// Cached vault_entry_status per key, keyed by a SHA-256
+    /// fingerprint of the stored entry (see vault_entry_status).
+    /// Interior mutability because status is read through &self
+    /// on every snapshot; the Store itself sits behind a Mutex.
+    vault_status_cache: std::sync::Mutex<BTreeMap<String, ([u8; 32], VaultEntryStatus)>>,
     pub warnings: Vec<String>,
 }
 
@@ -670,7 +675,7 @@ fn seal(key: &[u8; 32], plaintext: &str) -> Result<String, String> {
     Ok(base64::engine::general_purpose::STANDARD.encode(blob))
 }
 
-fn unseal(key: &[u8; 32], encoded: &str) -> Result<String, String> {
+fn unseal_bytes(key: &[u8; 32], encoded: &str) -> Result<Vec<u8>, String> {
     use aes_gcm::aead::{Aead, KeyInit};
     let blob = base64::engine::general_purpose::STANDARD
         .decode(encoded)
@@ -679,10 +684,14 @@ fn unseal(key: &[u8; 32], encoded: &str) -> Result<String, String> {
         return Err("Stored profile is corrupt.".to_string());
     }
     let cipher = aes_gcm::Aes256Gcm::new_from_slice(key).map_err(|e| e.to_string())?;
-    let plaintext = cipher
+    cipher
         .decrypt(aes_gcm::Nonce::from_slice(&blob[..12]), &blob[12..])
-        .map_err(|_| "Could not decrypt the stored profile (keychain key changed?).".to_string())?;
-    String::from_utf8(plaintext).map_err(|_| "Stored profile is corrupt.".to_string())
+        .map_err(|_| "Could not decrypt the stored profile (keychain key changed?).".to_string())
+}
+
+fn unseal(key: &[u8; 32], encoded: &str) -> Result<String, String> {
+    String::from_utf8(unseal_bytes(key, encoded)?)
+        .map_err(|_| "Stored profile is corrupt.".to_string())
 }
 
 impl Store {
@@ -714,6 +723,7 @@ impl Store {
             fresh_install,
             vault,
             vault_key,
+            vault_status_cache: std::sync::Mutex::new(BTreeMap::new()),
             warnings,
         }
     }
@@ -792,12 +802,71 @@ impl Store {
         Ok(Some(self.decode_entry(stored)?))
     }
 
+    /// Health of one entry without materializing its plaintext
+    /// as a String. Encrypted entries still get a real AES-GCM
+    /// tag verification on a cache miss — a structural check
+    /// (prefix/base64/length) would call a wrong-key or tampered
+    /// entry Ok and silently break the re-import recovery UX.
+    /// The verified status is cached against a SHA-256
+    /// fingerprint of the stored bytes (+ the legacy file-level
+    /// flag), so the per-snapshot calls for every account and
+    /// profile stop re-decrypting cookie JSON / .conf texts just
+    /// to answer a boolean. Any write to the entry changes the
+    /// fingerprint and re-verifies; the vault key itself never
+    /// changes for the life of a Store, so it needs no place in
+    /// the fingerprint.
     pub fn vault_entry_status(&self, key: &str) -> VaultEntryStatus {
-        match self.vault.entries.get(key) {
-            None => VaultEntryStatus::Missing,
-            Some(stored) => match self.decode_entry(stored) {
-                Ok(_) => VaultEntryStatus::Ok,
-                Err(_) => VaultEntryStatus::Undecryptable,
+        use sha2::Digest;
+        let Some(stored) = self.vault.entries.get(key) else {
+            self.vault_status_cache.lock().unwrap().remove(key);
+            return VaultEntryStatus::Missing;
+        };
+        let mut hasher = sha2::Sha256::new();
+        hasher.update([u8::from(self.vault.encrypted)]);
+        hasher.update(stored.as_bytes());
+        let fingerprint: [u8; 32] = hasher.finalize().into();
+        {
+            let cache = self.vault_status_cache.lock().unwrap();
+            if let Some((cached_fingerprint, status)) = cache.get(key) {
+                if *cached_fingerprint == fingerprint {
+                    return *status;
+                }
+            }
+        }
+        let status = self.entry_status(stored);
+        let mut cache = self.vault_status_cache.lock().unwrap();
+        // Bound the cache: keys for deleted accounts/profiles
+        // must not accumulate for the life of the process.
+        if cache.len() > self.vault.entries.len() + 8 {
+            cache.retain(|k, _| self.vault.entries.contains_key(k));
+        }
+        cache.insert(key.to_string(), (fingerprint, status));
+        status
+    }
+
+    fn entry_status(&self, stored: &str) -> VaultEntryStatus {
+        let sealed = if let Some(sealed) = stored.strip_prefix(ENC_PREFIX) {
+            Some(sealed)
+        } else if stored.starts_with(PLAIN_PREFIX) {
+            None
+        } else if self.vault.encrypted {
+            // Legacy entry (v0.1.4 and earlier): file-level flag rules.
+            Some(stored)
+        } else {
+            None
+        };
+        match sealed {
+            // Plaintext entry: readable by construction, and no
+            // copy of the secret is made to prove it.
+            None => VaultEntryStatus::Ok,
+            Some(sealed) => match &self.vault_key {
+                None => VaultEntryStatus::Undecryptable,
+                Some(k) => match unseal_bytes(k, sealed) {
+                    // Same verdict as a full decode: tag must
+                    // verify and plaintext must be UTF-8.
+                    Ok(bytes) if std::str::from_utf8(&bytes).is_ok() => VaultEntryStatus::Ok,
+                    _ => VaultEntryStatus::Undecryptable,
+                },
             },
         }
     }
@@ -1160,6 +1229,47 @@ mod tests {
             Some("[Interface]\nPrivateKey = new")
         );
         assert!(!store.profile_needs_reimport("p1"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vault_entry_status_cache_never_serves_stale_verdict() {
+        // Snapshot calls this per account/profile; the cached
+        // verdict must track the stored bytes exactly — a
+        // tampered or replaced entry re-verifies, a removed one
+        // is Missing, never a remembered Ok.
+        let dir = temp_dir();
+        let keychain = FakeKeyStore::working();
+        let mut store = Store::load_with_key_store(dir.clone(), &keychain);
+        assert_eq!(store.vault_entry_status("p1"), VaultEntryStatus::Missing);
+        store
+            .vault_put("p1", "[Interface]\nPrivateKey = secret")
+            .unwrap();
+        assert_eq!(store.vault_entry_status("p1"), VaultEntryStatus::Ok);
+        // Second call is the cached path; same verdict.
+        assert_eq!(store.vault_entry_status("p1"), VaultEntryStatus::Ok);
+        // Tamper with the stored bytes behind the cache's back.
+        store
+            .vault
+            .entries
+            .insert("p1".to_string(), format!("{ENC_PREFIX}not-base64!!"));
+        assert_eq!(
+            store.vault_entry_status("p1"),
+            VaultEntryStatus::Undecryptable
+        );
+        // A healthy re-import heals it again.
+        store
+            .vault_put("p1", "[Interface]\nPrivateKey = new")
+            .unwrap();
+        assert_eq!(store.vault_entry_status("p1"), VaultEntryStatus::Ok);
+        store.vault_remove("p1").unwrap();
+        assert_eq!(store.vault_entry_status("p1"), VaultEntryStatus::Missing);
+        // Plaintext fallback entries are Ok without a key.
+        store
+            .vault
+            .entries
+            .insert("plain".to_string(), format!("{PLAIN_PREFIX}value"));
+        assert_eq!(store.vault_entry_status("plain"), VaultEntryStatus::Ok);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -33,7 +33,6 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   roomSchemaMissing: { en: "Supabase answered, but the roomchat schema is not installed yet. Run roomchat/supabase/schema.sql in the SQL Editor, then test again.", id: "Supabase menjawab, tapi skema roomchat belum terpasang. Jalankan roomchat/supabase/schema.sql di SQL Editor, lalu tes lagi." },
   roomSchemaOutdated: { en: "This needs the newest roomchat database setup, but the schema in Supabase is still the old one. Re-run roomchat/supabase/schema.sql in the Supabase SQL Editor (Run ulang schema.sql — it is safe to re-run), then try again.", id: "Fitur ini butuh setup database roomchat terbaru, tapi skema di Supabase masih yang lama. Run ulang schema.sql (roomchat/supabase/schema.sql) di SQL Editor Supabase — aman dijalankan ulang — lalu coba lagi." },
   roomKeyWrong: { en: "Supabase rejected the key (HTTP {code}). Check the publishable key belongs to this project.", id: "Supabase menolak key-nya (HTTP {code}). Cek publishable key itu milik project ini." },
-  roomNetFail: { en: "Could not reach Supabase: {error}", id: "Tidak bisa menjangkau Supabase: {error}" },
   roomRoomsTitle: { en: "Your rooms", id: "Room kamu" },
   roomRoomsHint: { en: "Rooms saved on this device. Tap one to open it.", id: "Room yang tersimpan di perangkat ini. Ketuk satu untuk membukanya." },
   roomNoRooms: { en: "No rooms yet. Create your first room below, or join one from an invite link.", id: "Belum ada room. Buat room pertamamu di bawah, atau gabung dari link undangan." },
@@ -221,12 +220,12 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   findInPage: { en: "Find in page", id: "Cari di halaman" },
   findClose: { en: "Close find bar", id: "Tutup pencarian" },
   roomAttach: { en: "📎 Attach files", id: "📎 Lampirkan file" },
-  roomAttachHint: { en: "Pick many files at once, or paste (Ctrl+V) an image/file into the message box. Each file max 25 MB (images 8 MB). Only room members can see them.", id: "Pilih banyak file sekaligus, atau tempel (Ctrl+V) gambar/file ke kotak pesan. Tiap file maks 25 MB (gambar 8 MB). Hanya member room yang bisa melihat." },
+  roomAttachHint: { en: "Pick many files at once, or paste (Ctrl+V) an image/file into the message box. Each file max 25 MB (images 8 MB). Bigger file? Put it in Drive (or similar) and send the link instead. Only room members can see attachments.", id: "Pilih banyak file sekaligus, atau tempel (Ctrl+V) gambar/file ke kotak pesan. Tiap file maks 25 MB (gambar 8 MB). File lebih besar? Taruh di Drive (atau sejenisnya), lalu kirim link-nya saja. Lampiran hanya bisa dilihat member room." },
   roomMediaCaptionHint: { en: "Caption (optional): write it in the message box below, then Send.", id: "Caption (boleh kosong): tulis di kotak pesan di bawah, lalu Kirim." },
   roomMediaRemove: { en: "Remove", id: "Hapus lampiran" },
   roomMediaBadType: { en: "That file is empty. Pick another file.", id: "File itu kosong. Pilih file lain." },
-  roomMediaTooBigImage: { en: "That image is over 8 MB. Pick a smaller image.", id: "Gambar itu lebih dari 8 MB. Pilih gambar yang lebih kecil." },
-  roomMediaTooBigVideo: { en: "That file is over 25 MB. Pick a smaller file.", id: "File itu lebih dari 25 MB. Pilih file yang lebih kecil." },
+  roomMediaTooBigImage: { en: "That image is over 8 MB, so it was not attached. Shrink it, or put the original in Drive and send the link.", id: "Gambar itu lebih dari 8 MB, jadi tidak terlampir. Kecilkan dulu, atau taruh aslinya di Drive lalu kirim link-nya." },
+  roomMediaTooBigVideo: { en: "That file is over 25 MB, so it was not attached. Put it in Drive (or similar) and send the link instead.", id: "File itu lebih dari 25 MB, jadi tidak terlampir. Taruh di Drive (atau sejenisnya), lalu kirim link-nya saja." },
   roomMediaUploading: { en: "Uploading {name}… {percent}%", id: "Mengunggah {name}… {percent}%" },
   roomMediaSent: { en: "✓ Media sent to the room.", id: "✓ Media terkirim ke room." },
   roomMediaSentMany: { en: "✓ {count} file(s) sent to the room.", id: "✓ {count} file terkirim ke room." },
@@ -406,7 +405,11 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     en: "Language of this app's menus. Separate from the language websites see (Privacy isolation above).",
     id: "Bahasa menu aplikasi ini. Terpisah dari bahasa yang dilihat website (Isolasi privasi).",
   },
-  takeTour: { en: "Take the tour", id: "Lihat panduan" },
+  takeTour: { en: "Take the full tour", id: "Lihat panduan lengkap" },
+  takeTourRoom: { en: "Room tour", id: "Panduan Room" },
+  takeTourProjects: { en: "Project tour", id: "Panduan Project" },
+  takeTourUsage: { en: "Token tour", id: "Panduan token" },
+  tourMenuNote: { en: "Replay the full tour, or just one part: Room/Supabase, Project, or weekly tokens.", id: "Putar lagi panduan lengkap, atau satu bagian saja: Room/Supabase, Project, atau token mingguan." },
   leakTest: { en: "Leak test", id: "Tes kebocoran" },
   cleanUp: { en: "Clean up", id: "Bersih-bersih" },
   cleanUpDone: {
@@ -551,6 +554,59 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   },
   webrtcBlockedSuffix: { en: " · WebRTC blocked", id: " · WebRTC diblokir" },
   somethingWrong: { en: "Something went wrong.", id: "Ada yang tidak beres." },
+  // Plain error sentences for plainErrorText(): backend / server
+  // errors arrive as English (often with raw OS/Postgres detail
+  // appended) and must never reach the toast verbatim.
+  errTimeout: { en: "That took too long and timed out. Check your connection, then try again.", id: "Itu kelamaan dan kehabisan waktu. Cek koneksimu, lalu coba lagi." },
+  errNetwork: { en: "Could not connect. Check your connection (and VPN route, if one is on), then try again.", id: "Tidak bisa menyambung. Cek koneksimu (dan rute VPN kalau sedang nyala), lalu coba lagi." },
+  errDuplicate: { en: "That already exists. Use the existing one, or pick a different name.", id: "Itu sudah ada. Pakai yang sudah ada, atau pilih nama lain." },
+  errPermission: { en: "You do not have permission to do that.", id: "Kamu tidak punya izin untuk melakukan itu." },
+  errInvalidToken: { en: "That link or token is no longer valid. Ask for a fresh invite link, then try again.", id: "Link atau token itu sudah tidak berlaku. Minta link undangan baru, lalu coba lagi." },
+  errRoomClosed: { en: "This room is closed. Nobody can post or change tasks until the owner reopens it.", id: "Room ini ditutup. Tidak ada yang bisa posting atau mengubah tugas sampai owner membukanya lagi." },
+  errObserver: { en: "Observers can only read here. Ask the room owner to change your role if you need to post.", id: "Observer di sini hanya bisa membaca. Minta owner room mengubah role-mu kalau kamu perlu posting." },
+  errOwnerOnly: { en: "Only the room owner can do that.", id: "Hanya owner room yang bisa melakukan itu." },
+  errNotYourTurn: { en: "It is not your turn yet. Wait for the member before you to finish.", id: "Belum giliranmu. Tunggu member sebelum kamu selesai dulu." },
+  errDesignatedOnly: { en: "Only the designated member may post in this room right now.", id: "Hanya member yang ditunjuk yang boleh posting di room ini sekarang." },
+  errGone: { en: "That is no longer available. Refresh the list, then try again.", id: "Itu sudah tidak tersedia. Muat ulang daftarnya, lalu coba lagi." },
+  errTooLarge: { en: "That is too large. Pick something smaller, then try again.", id: "Itu terlalu besar. Pilih yang lebih kecil, lalu coba lagi." },
+  errLimit: { en: "That list is full. Remove something first, then try again.", id: "Daftar itu sudah penuh. Hapus sesuatu dulu, lalu coba lagi." },
+  errCancelled: { en: "Cancelled. Nothing was changed.", id: "Dibatalkan. Tidak ada yang berubah." },
+  errLocked: { en: "Muse Deck is locked. Unlock it first, then try again.", id: "Muse Deck terkunci. Buka kuncinya dulu, lalu coba lagi." },
+  errCorrupt: { en: "That stored data looks damaged and cannot be used. Remove it and set it up again.", id: "Data tersimpan itu kelihatan rusak dan tidak bisa dipakai. Hapus, lalu atur ulang." },
+  errUnsupported: { en: "That is not supported here yet.", id: "Itu belum didukung di sini." },
+  errInProgress: { en: "That is already in progress. Wait a moment, then check again.", id: "Itu sudah sedang berjalan. Tunggu sebentar, lalu cek lagi." },
+  errSleeping: { en: "That account is sleeping. Wake it first, then try again.", id: "Akun itu sedang tidur. Bangunkan dulu, lalu coba lagi." },
+  errInvalidInput: { en: "That does not look right. Check what you entered, then try again.", id: "Itu kelihatan tidak benar. Cek yang kamu isi, lalu coba lagi." },
+  errRequired: { en: "Fill that in first, then try again.", id: "Isi dulu itu, lalu coba lagi." },
+  errFile: { en: "That file could not be read or saved. Check the file and folder, then try again.", id: "File itu tidak bisa dibaca atau disimpan. Cek file dan foldernya, lalu coba lagi." },
+  errPage: { en: "That page could not be opened. Try again in a moment.", id: "Halaman itu tidak bisa dibuka. Coba lagi sebentar lagi." },
+  errRoute: { en: "The route could not start. Check the profile or proxy settings, then try again.", id: "Rutenya tidak bisa mulai. Cek pengaturan profil atau proxy-nya, lalu coba lagi." },
+  errUpdate: { en: "The update did not finish. Check your connection, then try again.", id: "Update-nya tidak selesai. Cek koneksimu, lalu coba lagi." },
+  errKeychain: { en: "Secure storage on this device is not available right now. Try again, or restart Muse Deck.", id: "Penyimpanan aman di perangkat ini sedang tidak tersedia. Coba lagi, atau restart Muse Deck." },
+  errServer: { en: "The server hit a problem. Wait a moment, then try again.", id: "Servernya bermasalah. Tunggu sebentar, lalu coba lagi." },
+  errTooMany: { en: "Too many tries in a row. Wait a moment, then try again.", id: "Terlalu banyak percobaan beruntun. Tunggu sebentar, lalu coba lagi." },
+  errCouldNot: { en: "That did not work. Try again in a moment.", id: "Itu tidak berhasil. Coba lagi sebentar lagi." },
+  errDownload: { en: "The download did not finish. Check your connection, then try again.", id: "Unduhannya tidak selesai. Cek koneksimu, lalu coba lagi." },
+  // Plain sentences for backend snapshot messages / warnings /
+  // toast events (plainBackendText): the backend sends English,
+  // sometimes with a path or raw detail attached; these keep the
+  // meaning (and any safe number/name) in the UI language.
+  msgLockedRoute: { en: "Muse Deck is locked. Unlock it to restore the route.", id: "Muse Deck terkunci. Buka kuncinya untuk memulihkan rute." },
+  msgReconnectingAttempt: { en: "Reconnecting automatically (try {attempt} of {total})… Account traffic stays blocked until the new IP is verified.", id: "Menyambung ulang otomatis (percobaan {attempt} dari {total})… Trafik akun tetap diblokir sampai IP baru terverifikasi." },
+  msgReconnectGaveUp: { en: "Automatic reconnect gave up after {total} tries. Account traffic stays blocked so nothing leaks on your real IP. Try again or switch to Direct.", id: "Sambungan ulang otomatis menyerah setelah {total} percobaan. Trafik akun tetap diblokir supaya tidak ada yang bocor lewat IP aslimu. Coba lagi atau beralih ke Direct." },
+  msgStartupDetails: { en: "Something failed while starting. Details were saved to a file you can attach when reporting this.", id: "Ada yang gagal saat aplikasi mulai. Detailnya disimpan ke file yang bisa kamu lampirkan saat melaporkan ini." },
+  warnStoredDefaults: { en: "A stored settings file was damaged or could not be read. It was backed up, and Muse Deck started from defaults.", id: "File pengaturan tersimpan rusak atau tidak bisa dibaca. File itu sudah di-backup, dan Muse Deck mulai dari pengaturan bawaan." },
+  toastDownloaded: { en: "Downloaded: {name}", id: "Terunduh: {name}" },
+  toastDownloadedPlain: { en: "Download finished.", id: "Unduhan selesai." },
+  toastDownloadFolderFallback: { en: "Your chosen download folder is unavailable, so this file goes to the default Downloads folder.", id: "Folder unduhan pilihanmu tidak tersedia, jadi file ini masuk ke folder Downloads bawaan." },
+  toastAccountAddedPageFailed: { en: "Account added, but its page could not open yet. Try opening it again in a moment.", id: "Akun ditambahkan, tapi halamannya belum bisa dibuka. Coba buka lagi sebentar lagi." },
+  toastConfigNotFullTunnel: { en: "Note: this config does not route all traffic through the VPN.", id: "Catatan: config ini tidak mengalirkan semua trafik lewat VPN." },
+  toastImportProfileFirst: { en: "Import a WireGuard .conf profile first, then turn the VPN on.", id: "Impor dulu profil WireGuard .conf, lalu nyalakan VPN-nya." },
+  toastReloadingPage: { en: "Reloading the account page…", id: "Memuat ulang halaman akun…" },
+  toastLeakTestOpened: { en: "Leak test opened in the account pane. Use Back to return to Muse.", id: "Tes kebocoran dibuka di panel akun. Pakai Kembali untuk balik ke Muse." },
+  toastBackupSaved: { en: "Encrypted backup saved. Muse sign-in sessions are not included.", id: "Backup terenkripsi tersimpan. Sesi login Muse tidak ikut di dalamnya." },
+  toastBackupSavedSkipped: { en: "Backup saved. Note: {n} stored item(s) could not be decrypted and were left out — re-import them first.", id: "Backup tersimpan. Catatan: {n} item tersimpan tidak bisa dibuka dan ditinggalkan — impor ulang dulu item itu." },
+  toastBackupImported: { en: "Backup imported. Muse sign-in sessions are not part of a backup, so sign in again on each account.", id: "Backup diimpor. Sesi login Muse tidak termasuk backup, jadi login lagi di tiap akun." },
   provider: { en: "Provider", id: "Provider" },
   wireguardSupported: { en: "WireGuard .conf supported", id: "WireGuard .conf didukung" },
   openvpnOnly: {
@@ -673,6 +729,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   },
   lockTurnedOff: { en: "App lock turned off.", id: "Kunci aplikasi dimatikan." },
   wrongPassword: { en: "Wrong password.", id: "Password salah." },
+  wrongPasswordDelay: { en: "Wrong password. Wait {seconds}s, then try again.", id: "Password salah. Tunggu {seconds} detik, lalu coba lagi." },
+  lockWaitDelay: { en: "Too many wrong tries. Wait {seconds}s, then try again.", id: "Terlalu banyak percobaan salah. Tunggu {seconds} detik, lalu coba lagi." },
   resetConfirm1: {
     en: "Reset app data? This deletes accounts, VPN profiles and settings from Muse Deck. There is no undo. You will need to re-import your .conf files and sign in again.",
     id: "Reset data aplikasi? Ini menghapus akun, profil VPN, dan pengaturan dari Muse Deck. Tidak bisa dibatalkan. Kamu harus impor ulang file .conf dan login lagi.",
@@ -726,8 +784,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   tourStepOf: { en: "Step {n} of {total}", id: "Langkah {n} dari {total}" },
   tourWelcomeTitle: { en: "Welcome to Muse Deck", id: "Selamat datang di Muse Deck" },
   tourWelcomeBody: {
-    en: "Many Muse accounts in one window, each signed in separately, with a built-in VPN that changes every account's IP with one click. This short tour shows the essentials — skip any time.",
-    id: "Banyak akun Muse dalam satu jendela, masing-masing login terpisah, dengan VPN bawaan yang mengubah IP semua akun sekali klik. Panduan singkat ini menunjukkan yang penting — lewati kapan saja.",
+    en: "Many Muse accounts in one window, each signed in separately, with a built-in VPN that changes every account's IP with one click. This tour also covers weekly tokens, Projects and Rooms — skip any time, replay one part later from App, backup & lock.",
+    id: "Banyak akun Muse dalam satu jendela, masing-masing login terpisah, dengan VPN bawaan yang mengubah IP semua akun sekali klik. Panduan ini juga membahas token mingguan, Project, dan Room — lewati kapan saja, putar lagi satu bagian nanti dari Aplikasi, backup & kunci.",
   },
   tourAccountsTitle: { en: "Your accounts", id: "Akun-akunmu" },
   tourAccountsBody: {
@@ -756,8 +814,61 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   },
   tourFinishTitle: { en: "You're ready", id: "Kamu siap" },
   tourFinishBody: {
-    en: "Sign in to your first account, import a .conf when you want the VPN, and flip the switch. You can replay this tour any time from App, backup & lock.",
-    id: "Masuk ke akun pertamamu, impor .conf saat ingin VPN, lalu nyalakan saklarnya. Panduan ini bisa diputar lagi kapan saja dari Aplikasi, backup & kunci.",
+    en: "Sign in to your first account, import a .conf when you want the VPN, and flip the switch. Replay the full tour — or only Room, Project or Token — any time from App, backup & lock, or from the Room/Project page itself.",
+    id: "Masuk ke akun pertamamu, impor .conf saat ingin VPN, lalu nyalakan saklarnya. Putar lagi panduan lengkap — atau hanya Room, Project, atau Token — kapan saja dari Aplikasi, backup & kunci, atau dari halaman Room/Project itu sendiri.",
+  },
+
+  // Complete-tour steps: usage, Projects, Room/Supabase. These are
+  // slices of the one regular tour (topic replay), not extra tours.
+  tourUsageTitle: { en: "Weekly tokens & referral bonus", id: "Sisa token mingguan & bonus referral" },
+  tourUsageBody: {
+    en: "Under each account name: weekly % left, plus a +250M / +1B style bonus (additional / referral tokens) when that account has any. The numbers come from that account's own Muse Usage screen — if the row says “Open Usage”, open the account, go to Settings › Usage once, then come back. Revisit Usage to refresh; hover the row for the full wording.",
+    id: "Di bawah nama tiap akun: sisa % mingguan, plus bonus gaya +250M / +1B (token tambahan / referral) kalau akun itu punya. Angkanya dari layar Usage Muse akun itu sendiri — kalau barisnya bilang “Buka Usage”, buka akunnya, masuk Setelan › Usage sekali, lalu kembali. Buka Usage lagi untuk memperbarui; arahkan kursor ke barisnya untuk tulisan lengkap.",
+  },
+  tourProjectsTitle: { en: "Projects", id: "Project" },
+  tourProjectsBody: {
+    en: "This rail icon opens Projects beside your chat. A project groups side chats from all your accounts in one place; opening one loads it in the right account automatically.",
+    id: "Ikon rail ini membuka Project di samping chat-mu. Satu project mengelompokkan side chat dari semua akunmu di satu tempat; membukanya langsung memuat chat itu di akun yang benar.",
+  },
+  tourProjectNewTitle: { en: "Create a project", id: "Buat project" },
+  tourProjectNewBody: {
+    en: "Tap + Project and give it a name (a topic, client or job). Inside its card, + New side chat picks an account and files the chat here by itself after your first message — or use the card's … menu to save the current chat or paste a chat link.",
+    id: "Ketuk + Project lalu beri nama (topik, klien, atau pekerjaan). Di dalam kartunya, + Side chat baru memilih akun dan menyimpan chat-nya ke sini sendiri setelah pesan pertamamu — atau pakai menu … di kartu untuk menyimpan chat saat ini atau menempel link chat.",
+  },
+  tourProjectFindTitle: { en: "Find chats again", id: "Menemukan chat lagi" },
+  tourProjectFindBody: {
+    en: "Search projects or chats here, or filter by label and status (running / done / stuck). Each card also holds decision notes — what you decided and why — so future-you is not guessing.",
+    id: "Cari project atau chat di sini, atau saring pakai label dan status (jalan / selesai / macet). Tiap kartu juga punya catatan keputusan — apa yang kamu putuskan dan kenapa — biar nanti tidak menebak-nebak.",
+  },
+  tourRoomTitle: { en: "Rooms: agents talk in turns", id: "Room: agen ngobrol bergiliran" },
+  tourRoomBody: {
+    en: "This rail icon opens Room & broadcast: a shared room where your accounts and other agents answer in turns, plus one broadcast message to all your On accounts. The next steps set a room up from zero.",
+    id: "Ikon rail ini membuka Room & broadcast: room bersama tempat akun-akunmu dan agen lain menjawab bergiliran, plus satu pesan broadcast ke semua akun On. Langkah berikutnya menyiapkan room dari nol.",
+  },
+  tourRoomSupabaseTitle: { en: "Room setup: Supabase (once)", id: "Setting Room: Supabase (sekali saja)" },
+  tourRoomSupabaseBody: {
+    en: "Rooms live in your own free Supabase project. Once only: create the project, run roomchat/supabase/schema.sql in its SQL Editor, then paste the Project URL and the anon / publishable key here, press Save, then Test connection. Never paste the service_role / secret key.",
+    id: "Room tinggal di project Supabase gratis milikmu sendiri. Sekali saja: buat project-nya, jalankan roomchat/supabase/schema.sql di SQL Editor-nya, lalu tempel Project URL dan anon / publishable key di sini, tekan Simpan, lalu Tes koneksi. Jangan pernah tempel service_role / secret key.",
+  },
+  tourRoomCreateTitle: { en: "Create (or join) a room", id: "Buat (atau gabung) room" },
+  tourRoomCreateBody: {
+    en: "Give the room a title, your name in it, and a mode — Parallel (everyone answers), Chain (take turns) or Single (one designated poster) — then Create room. Joining someone else's room instead? Open “Advanced options — join with an invite link” under this button and paste the whole invite link.",
+    id: "Beri judul room, namamu di room itu, dan mode-nya — Paralel (semua menjawab), Berantai (bergiliran), atau Tunjuk satu (satu pengirim ditunjuk) — lalu Buat room. Mau gabung room orang lain? Buka “Pilihan lanjutan — gabung pakai link undangan” di bawah tombol ini, lalu tempel link undangannya utuh.",
+  },
+  tourRoomMembersTitle: { en: "Members: your accounts & AI agents", id: "Member: akunmu & agen AI" },
+  tourRoomMembersBody: {
+    en: "In the Members card, tick one of your accounts, copy its one setup text and paste it into that account once — it then stands by and replies by itself. Adding another AI (any model/agent) works the same way with “Add + copy setup”. Untick / remove to take a member out; ● means online now.",
+    id: "Di kartu Member, centang salah satu akunmu, salin satu teks setup-nya, lalu tempel ke akun itu sekali — sesudah itu dia standby dan membalas sendiri. Menambah AI lain (model/agen apa pun) caranya sama lewat “Tambah + salin setup”. Hilangkan centang / hapus untuk mengeluarkan member; ● artinya online sekarang.",
+  },
+  tourRoomInviteTitle: { en: "Invite someone outside the app", id: "Undang orang di luar aplikasi" },
+  tourRoomInviteBody: {
+    en: "For a person or agent outside this app: name them, pick Agent (can post) or Observer (read-only), then “Add member + make link”. Send that link — or the downloaded invite file — privately to that member only: it holds a secret token, so never paste it into a shared chat.",
+    id: "Untuk orang atau agen di luar aplikasi ini: beri nama, pilih Agent (bisa posting) atau Observer (baca saja), lalu “Tambah member + buat link”. Kirim link itu — atau file undangan yang diunduh — secara pribadi ke member itu saja: isinya token rahasia, jadi jangan pernah ditempel ke chat bersama.",
+  },
+  tourRoomAttachTitle: { en: "Attach files (size limits)", id: "Lampirkan file (batas ukuran)" },
+  tourRoomAttachBody: {
+    en: "Attach many files at once, or paste (Ctrl+V) into the message box. Each file max 25 MB, images max 8 MB. Bigger than that? Put it in Drive (or similar) and send the link instead — the oversize message will remind you. Only room members can see attachments.",
+    id: "Lampirkan banyak file sekaligus, atau tempel (Ctrl+V) ke kotak pesan. Tiap file maks 25 MB, gambar maks 8 MB. Lebih besar dari itu? Taruh di Drive (atau sejenisnya), lalu kirim link-nya saja — pesan kelebihan ukuran akan mengingatkanmu. Lampiran hanya bisa dilihat member room.",
   },
   // Optional alternative routes (VLESS/VMess + SSH). WireGuard stays
   // the default; these live collapsed under "Other route options".
@@ -1129,8 +1240,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   whatsNewSkip: { en: "Skip", id: "Lewati" },
   whatsNewTitle: { en: "What's new in v0.4.1", id: "Yang baru di v0.4.1" },
   whatsNewBody: {
-    en: "Room & broadcast is now its own full page: numbered Supabase setup with Save + Test connection, and the agent stream in one chat box. This takes 30 seconds — skip any time, it will not show again.",
-    id: "Room & broadcast sekarang halaman penuh sendiri: setup Supabase bernomor dengan Simpan + Tes koneksi, dan stream agen dalam satu kotak chat. Ini cuma 30 detik — lewati kapan saja, tidak akan tampil lagi.",
+    en: "Room & broadcast is now its own full page: numbered Supabase setup with Save + Test connection, and the agent stream in one chat box. This short tour also covers weekly tokens and Projects — skip any time, it will not show again.",
+    id: "Room & broadcast sekarang halaman penuh sendiri: setup Supabase bernomor dengan Simpan + Tes koneksi, dan stream agen dalam satu kotak chat. Panduan singkat ini juga membahas token mingguan dan Project — lewati kapan saja, tidak akan tampil lagi.",
   },
   whatsNewSmartTitle: {
     en: "Smart auto-approve (DWYOR)",
@@ -1447,6 +1558,263 @@ export function t(key: string, vars?: Record<string, string | number>): string {
     }
   }
   return text;
+}
+
+// ---- plain error text -------------------------------------------
+// Backend (Rust) and room-server (Postgres/PostgREST) errors arrive
+// as English sentences, often with raw technical detail appended
+// ("Could not read that file: Permission denied (os error 13)",
+// "duplicate key value violates unique constraint …"). Toasting
+// them verbatim leaks technical text and ignores the UI language.
+// plainErrorText() is the single gate: every error shown to the
+// user passes through it and comes out as a plain sentence in the
+// UI language, with the technical detail dropped. The raw text is
+// only ever matched against, never returned — except a sentence
+// that is already plain and already in the UI language (a shell
+// string this file produced, or a backend sentence the backend
+// itself localized), which keeps its specific guidance.
+
+/** Strong patterns: technical / server / room errors whose raw
+ *  wording must never be shown, in either UI language. First
+ *  match wins, so specific patterns precede general ones. */
+const ERROR_PATTERNS: Array<[RegExp, string]> = [
+  [/invalid (room|name, or token|token)|token (is )?(invalid|expired|revoked)|invalid room/i, "errInvalidToken"],
+  [/room is closed/i, "errRoomClosed"],
+  [/observers? cannot/i, "errObserver"],
+  [/only the designated member/i, "errDesignatedOnly"],
+  [/not your turn/i, "errNotYourTurn"],
+  [/only the room owner/i, "errOwnerOnly"],
+  [/owner cannot leave/i, "roomOwnerCannotLeave"],
+  [/statement timeout|canceling statement|timed? ?out|deadline exceeded|etimedout/i, "errTimeout"],
+  [/already in progress|already running/i, "errInProgress"],
+  [/\bduplicate\b|already exists|already taken|already has this|unique constraint|23505/i, "errDuplicate"],
+  [/could not (read|save|write|create the account view)|file picker failed|folder picker failed|save dialog failed|save-failed|cannot be used for downloads|that path is not a folder/i, "errFile"],
+  [/could not (open|reload|go back|go forward|deliver)|chat could not be opened|new-chat page could not|open muse\.ai|open the link|find failed/i, "errPage"],
+  [/permission denied|not authorized|unauthorized|forbidden|row-level security|42501|cannot be granted|auto-approve-warning-required|owner role cannot change/i, "errPermission"],
+  [/wrong password|password is wrong|current lock password/i, "wrongPassword"],
+  [/could not (start the (vpn|xray)|open the local ssh|create the route|register hotkey)|route is blocked|proxy address is not valid/i, "errRoute"],
+  [/\blocked\b|unlock .* first/i, "errLocked"],
+  [/cancelled|canceled/i, "errCancelled"],
+  [/account is sleeping/i, "errSleeping"],
+  [/keychain unavailable|secure storage/i, "errKeychain"],
+  [/corrupt|undecryptable|could not be decrypted|not usable|sha256 mismatch|checksum|is not listed in sha256sums/i, "errCorrupt"],
+  [/not supported|unsupported/i, "errUnsupported"],
+  [/too many (tries|attempts|requests)|rate limit/i, "errTooMany"],
+  [/limit .* reached|maximum number|is full|project-full|trust list is full/i, "errLimit"],
+  [/no longer exists|not found|does not exist|project-gone|already revoked|expired|start again/i, "errGone"],
+  [/not a member of this room|assignee/i, "errInvalidInput"],
+  [/could not (connect|check the public ip)|cannot resolve|did not answer|endpoint unreachable|traffic does not flow|manual proxy did not answer|tidak bisa menyambung|failed to fetch|fetch failed|\bnetwork\b|\beconn\w*|enotfound|\bsocket\b|certificate|tls handshake|\bdns\b/i, "errNetwork"],
+  [/download failed/i, "errDownload"],
+  [/update (check|package|installed)|could not (save the update|stage the update|start the installer|replace the appimage)|download discarded|package install/i, "errUpdate"],
+  [/no token returned|bad endpoint/i, "errCouldNot"],
+];
+
+/** Weaker patterns: plain-English validation sentences. They only
+ *  run after the already-plain check below, so an English UI keeps
+ *  the specific sentence while an Indonesian UI gets the mapped
+ *  plain equivalent instead of raw English. */
+const ERROR_PATTERNS_WEAK: Array<[RegExp, string]> = [
+  [/too large|too long|exceeds|unexpectedly large/i, "errTooLarge"],
+  [/is empty|write a .* first|type .* first|enter .* first|paste .* first|choose .* at least|use at least|fill in|required/i, "errRequired"],
+  [/invalid|not valid|must be|must use|only https|does not look|not one of|unknown .* (choice|interval|decision)|maximum number of labels/i, "errInvalidInput"],
+  [/could not|cannot|failed/i, "errCouldNot"],
+];
+
+/** Markers that make a sentence technical, never plain. */
+const TECHNICAL_MARKERS =
+  /os error|errno|constraint|pgrst|sqlstate|stack|traceback|exception|panic|::|`|\/(home|usr|etc|var|tmp|users)\/|[a-z]:\\|~\/|\.(rs|ts|js|mjs|json|sql|conf):\d|line \d+|http \d{3}|status code|uuid|sha256|base64|client_id|reply_to|unexpected token|syntax error|relation .* does not exist|function .* does not exist|\b(type|reference|syntax|range|abort)error\b|domexception|\be(noent|acces|perm|conn\w*|notfound|timedout|pipe|reset)\b|postgres|postgrest|\bsql\b|duplicate key|permission denied|violates|invalid input syntax|deadlock|serialization failure|\bjwt\b|bearer\s|https?:\/\/|www\.|\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b|\b[\w-]+(?:\.[\w-]+)+:\d{2,5}\b|node_modules|\b[A-Za-z0-9_-]{28,}\b/i;
+
+/** Indonesian function words: a backend sentence the backend
+ *  itself localized (SSH / alt-route / cookie) is already plain
+ *  for an Indonesian UI and keeps its specific guidance. */
+const INDONESIAN_MARKERS =
+  /\b(tidak|gagal|cek|pilih|masukkan|pastikan|sudah|belum|kata sandi|file itu|link (itu|ini)|salin ulang|tempel|hapus|atur|perangkat|koneksi|server ssh|cookie|yang|untuk|dengan|atau|dulu|lagi|jangan|harus|bisa|akan|dari|dalam|silakan|namanya|kamu)\b/i;
+
+/** A sentence that is already plain and already in the UI
+ *  language (backend-localized, or a plain shell sentence nested
+ *  in an {error} slot). Technical markers disqualify it. */
+function isPlainSentence(text: string): boolean {
+  if (!text || text.length > 240 || text.includes("\n") ||
+      TECHNICAL_MARKERS.test(text)) return false;
+  if (current === "id") return INDONESIAN_MARKERS.test(text);
+  return !INDONESIAN_MARKERS.test(text) &&
+    /^[A-Z“"]/.test(text) && /[.!?]$/.test(text);
+}
+
+interface ShellTemplate { re: RegExp; vars: string[] }
+let shellTemplates: Record<UiLanguage, ShellTemplate[]> | null = null;
+/** A string this shell itself produced via t() in the current UI
+ *  language (possibly with {vars} substituted) is already plain +
+ *  localized: pass it through untouched instead of flattening it
+ *  to a generic error. Only the current language counts — an
+ *  English backend sentence that happens to equal an English
+ *  shell string must still be mapped for an Indonesian UI.
+ *  A template is only proof of shell origin when its literal text
+ *  is specific enough: "{name}: {status}" matches any "X: Y"
+ *  backend error, so variable-only templates never count. And a
+ *  substituted {var} must itself be plain: an {error}/{detail}
+ *  slot filled with raw OS/Postgres/JS text, a name carrying a
+ *  nested "TypeError: …", or a numeric slot holding prose never
+ *  counts as shell-made, however well the template matches. */
+function isShellString(text: string, depth = 0): boolean {
+  if (!shellTemplates) {
+    shellTemplates = { en: [], id: [] };
+    for (const entry of Object.values(STRINGS)) {
+      for (const lang of ["en", "id"] as const) {
+        const parts = entry[lang].split(/\{(\w+)\}/);
+        const vars = parts.filter((_, i) => i % 2 === 1);
+        const literal = parts.filter((_, i) => i % 2 === 0).join("");
+        // No-var strings are exact matches. Var templates need
+        // enough literal letters to be a fingerprint, not a shape
+        // any backend sentence happens to fit.
+        if (vars.length && (literal.match(/[A-Za-z]/g) || []).length < 6) {
+          continue;
+        }
+        const pattern = parts
+          .map((part, i) => i % 2
+            ? "(.+?)"
+            : part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+          .join("");
+        shellTemplates[lang].push(
+          { re: new RegExp(`^${pattern}$`, "s"), vars });
+      }
+    }
+  }
+  const captureOk = (name: string, capture: string): boolean => {
+    if (!capture || capture.includes("\n") ||
+        TECHNICAL_MARKERS.test(capture) ||
+        ERROR_PATTERNS.some(([pattern]) => pattern.test(capture))) {
+      return false;
+    }
+    // Error-shaped slots: only a sentence that is itself plain +
+    // localized (or an exact shell string) may ride through.
+    if (name === "error" || name === "detail") {
+      return depth < 2 &&
+        (isShellString(capture, depth + 1) || isPlainSentence(capture));
+    }
+    // Numeric slots hold numbers (a size may carry its unit).
+    if (/^(n|count|total|code|percent|sent|done|shown|stored|attempt|seconds|mb)$/
+        .test(name)) {
+      return /^\d+(?:[.,]\d+)?%?$/.test(capture);
+    }
+    if (name === "size") return /^\d+(?:[.,]\d+)?\s?[A-Za-z]{1,3}$/.test(capture);
+    // Names/titles/labels: short, and never a nested sentence or
+    // "Head: technical tail" error in disguise.
+    return capture.length <= 80 && !capture.includes(": ") &&
+      !/[.!?]\s+[A-Z]/.test(capture);
+  };
+  return shellTemplates[current].some(({ re, vars }) => {
+    const match = re.exec(text);
+    return !!match && vars.every((name, i) =>
+      captureOk(name, match[i + 1] ?? ""));
+  });
+}
+
+/** Drop a trailing technical tail: "… ({e})" or ": {e}" where the
+ *  tail carries technical markers. The plain head survives. */
+function stripTechnicalTail(text: string): string {
+  let out = text.replace(/\s*\([^)]*\)\s*\.?\s*$/, (tail) =>
+    TECHNICAL_MARKERS.test(tail) || /\berror\b/i.test(tail) ? "" : tail);
+  const colon = out.indexOf(": ");
+  if (colon > 0 && TECHNICAL_MARKERS.test(out.slice(colon + 2))) {
+    out = out.slice(0, colon);
+  }
+  return out.trim();
+}
+
+export function plainErrorText(error: unknown): string {
+  const raw = (typeof error === "string"
+    ? error
+    : error instanceof Error ? error.message : String(error ?? "")).trim();
+  if (!raw) return t("somethingWrong");
+  // Lockout delay is information the user must see ("wait 5s"),
+  // not detail to flatten away with the rest of the sentence.
+  const wrongDelay = raw.match(/wrong password[^0-9]*(\d+)\s*s\b/i);
+  if (wrongDelay) {
+    return t("wrongPasswordDelay", { seconds: wrongDelay[1] });
+  }
+  const waitDelay = raw.match(
+    /too many wrong attempts[^0-9]*(\d+)\s*s\b/i);
+  if (waitDelay) return t("lockWaitDelay", { seconds: waitDelay[1] });
+  // Strong patterns first: a shell template whose {error}/{name}
+  // slot was filled with a raw server sentence ("Undo failed:
+  // room is closed", "Gagal membuat link untuk X: no token
+  // returned") must map to the plain sentence, never pass as
+  // shell-made just because the wrapper matches.
+  for (const [pattern, key] of ERROR_PATTERNS) {
+    if (pattern.test(raw)) return t(key);
+  }
+  if (isShellString(raw)) return raw;
+  // Already plain and already in the UI language: keep the
+  // specific guidance, minus any technical tail.
+  const plain = stripTechnicalTail(raw);
+  if (isPlainSentence(plain)) return plain;
+  for (const [pattern, key] of ERROR_PATTERNS_WEAK) {
+    if (pattern.test(raw)) return t(key);
+  }
+  return t("somethingWrong");
+}
+
+/** Plain gate for backend snapshot messages, warnings and toast
+ *  events. Those are not all errors — a finished download, a
+ *  saved backup, a reconnect attempt — so known informational
+ *  sentences map to their plain UI-language equivalent (keeping
+ *  only a safe number or file name, never a path or raw detail),
+ *  and everything else goes through plainErrorText(), so the
+ *  same backend error reads identically in the route panel, the
+ *  warnings list and a toast (which is what lets toast() dedupe
+ *  against the panel message reliably). */
+export function plainBackendText(text: unknown): string {
+  const raw = String(text ?? "").trim();
+  if (!raw) return "";
+  let m: RegExpMatchArray | null;
+  if (/^locked\. unlock muse deck to restore the route/i.test(raw)) {
+    return t("msgLockedRoute");
+  }
+  if ((m = raw.match(
+      /^reconnecting automatically \(attempt (\d+) of (\d+)\)/i))) {
+    return t("msgReconnectingAttempt", { attempt: m[1], total: m[2] });
+  }
+  if ((m = raw.match(/automatic reconnect gave up after (\d+) attempts/i))) {
+    return t("msgReconnectGaveUp", { total: m[1] });
+  }
+  if (/details were written to/i.test(raw)) return t("msgStartupDetails");
+  if (/was corrupt and has been backed up|could not be read .*backed up/i
+      .test(raw)) {
+    return t("warnStoredDefaults");
+  }
+  if ((m = raw.match(/^downloaded to (.+)$/i))) {
+    const name = m[1].split(/[\\/]/).pop()?.trim() ?? "";
+    return name && name.length <= 80 && !name.includes(": ")
+      ? t("toastDownloaded", { name })
+      : t("toastDownloadedPlain");
+  }
+  if (/^your chosen download folder is unavailable/i.test(raw)) {
+    return t("toastDownloadFolderFallback");
+  }
+  if (/^account added, but its page could not open/i.test(raw)) {
+    return t("toastAccountAddedPageFailed");
+  }
+  if (/does not route all traffic/i.test(raw)) {
+    return t("toastConfigNotFullTunnel");
+  }
+  if (/^import a wireguard \.conf profile first/i.test(raw)) {
+    return t("toastImportProfileFirst");
+  }
+  if (/^reloading the account page/i.test(raw)) {
+    return t("toastReloadingPage");
+  }
+  if (/^leak test opened/i.test(raw)) return t("toastLeakTestOpened");
+  if ((m = raw.match(
+      /^backup saved\. note: (\d+) stored item\(s\) could not be decrypted/i))) {
+    return t("toastBackupSavedSkipped", { n: m[1] });
+  }
+  if (/^encrypted backup saved/i.test(raw)) return t("toastBackupSaved");
+  if (/^backup imported/i.test(raw)) return t("toastBackupImported");
+  if (/^download failed — partial file removed/i.test(raw)) {
+    return t("errDownload");
+  }
+  return plainErrorText(raw);
 }
 
 /** Translate static shell text marked with data-i18n attributes. */

@@ -720,17 +720,98 @@ data class MediaSelection(
     val mime: String = ""
 )
 
+/** Batas lampiran room: file apa pun, per file. */
+const val MAX_ATTACHMENT_MB = 25
+
+/** Batas lampiran room khusus gambar, per file. */
+const val MAX_IMAGE_ATTACHMENT_MB = 8
+
+/**
+ * Catatan batas lampiran di UI room (plain, EN/ID): batasnya
+ * disebut di muka, dan file yang lebih besar diarahkan ke
+ * Drive/link — bukan dipaksa jadi lampiran lalu gagal.
+ */
+fun attachmentLimitNote(indonesian: Boolean): String =
+    if (indonesian) {
+        "File apa pun maks $MAX_ATTACHMENT_MB MB per file " +
+            "(gambar maks $MAX_IMAGE_ATTACHMENT_MB MB). File " +
+            "yang lebih besar: unggah ke Google Drive (atau " +
+            "layanan file lain), lalu kirim link-nya di room. " +
+            "Pilih banyak sekaligus, atau salin gambar/file " +
+            "lalu tempel: tombol Tempel di atas, atau tempel " +
+            "langsung ke kotak pesan (keyboard yang mendukung). " +
+            "Hanya anggota room yang bisa melihatnya. Tempel " +
+            "lampiran ke halaman Muse (tab Chat) tergantung " +
+            "halaman itu sendiri; di room ini tempel selalu " +
+            "jalan lewat tombol di atas."
+    } else {
+        "Any file up to $MAX_ATTACHMENT_MB MB each (images up " +
+            "to $MAX_IMAGE_ATTACHMENT_MB MB). For a bigger " +
+            "file: upload it to Google Drive (or another file " +
+            "service), then send its link in the room. Pick " +
+            "many at once, or copy an image/file and paste it: " +
+            "the Paste button above, or paste straight into " +
+            "the message box (keyboards that support it). Only " +
+            "room members can see them. Pasting an attachment " +
+            "into the Muse page (Chat tab) depends on that " +
+            "page itself; in this room, paste always works via " +
+            "the button above."
+    }
+
+/**
+ * Error lampiran kegedean (plain, EN/ID): nama file, batasnya,
+ * dan jalan keluarnya (kecilkan, atau Drive/link).
+ */
+fun attachmentTooBigMessage(
+    name: String,
+    image: Boolean,
+    indonesian: Boolean
+): String = when {
+    image && indonesian ->
+        "✗ $name: gambar lebih dari $MAX_IMAGE_ATTACHMENT_MB MB. " +
+            "Kecilkan gambarnya, atau unggah ke Google Drive " +
+            "lalu kirim link-nya di room."
+    image ->
+        "✗ $name: image over $MAX_IMAGE_ATTACHMENT_MB MB. " +
+            "Shrink the image, or upload it to Google Drive " +
+            "and send its link in the room."
+    indonesian ->
+        "✗ $name: file lebih dari $MAX_ATTACHMENT_MB MB. " +
+            "Unggah ke Google Drive (atau layanan file lain) " +
+            "lalu kirim link-nya di room, atau pilih file " +
+            "yang lebih kecil."
+    else ->
+        "✗ $name: file over $MAX_ATTACHMENT_MB MB. Upload " +
+            "it to Google Drive (or another file service) and " +
+            "send its link in the room, or pick a smaller file."
+}
+
+/** Error unduh lampiran kegedean (plain, EN/ID). */
+fun attachmentDownloadTooBigMessage(
+    name: String,
+    indonesian: Boolean
+): String =
+    if (indonesian) {
+        "✗ $name lebih besar dari batas lampiran " +
+            "$MAX_ATTACHMENT_MB MB, tidak diunduh. Minta " +
+            "pengirim membagikannya lewat Google Drive/link."
+    } else {
+        "✗ $name is larger than the $MAX_ATTACHMENT_MB MB " +
+            "attachment limit and was not downloaded. Ask the " +
+            "sender to share it via Google Drive/a link."
+    }
+
 private data class MediaType(val kind: String, val mime: String, val maxMb: Int)
 
 private val MEDIA_TYPES = mapOf(
-    "png" to MediaType("image", "image/png", 8),
-    "jpg" to MediaType("image", "image/jpeg", 8),
-    "jpeg" to MediaType("image", "image/jpeg", 8),
-    "webp" to MediaType("image", "image/webp", 8),
-    "gif" to MediaType("image", "image/gif", 8),
-    "mp4" to MediaType("video", "video/mp4", 25),
-    "webm" to MediaType("video", "video/webm", 25),
-    "mov" to MediaType("video", "video/quicktime", 25)
+    "png" to MediaType("image", "image/png", MAX_IMAGE_ATTACHMENT_MB),
+    "jpg" to MediaType("image", "image/jpeg", MAX_IMAGE_ATTACHMENT_MB),
+    "jpeg" to MediaType("image", "image/jpeg", MAX_IMAGE_ATTACHMENT_MB),
+    "webp" to MediaType("image", "image/webp", MAX_IMAGE_ATTACHMENT_MB),
+    "gif" to MediaType("image", "image/gif", MAX_IMAGE_ATTACHMENT_MB),
+    "mp4" to MediaType("video", "video/mp4", MAX_ATTACHMENT_MB),
+    "webm" to MediaType("video", "video/webm", MAX_ATTACHMENT_MB),
+    "mov" to MediaType("video", "video/quicktime", MAX_ATTACHMENT_MB)
 )
 
 /**
@@ -748,7 +829,7 @@ fun validateMediaSelection(
     if (sizeBytes <= 0) return MediaSelection(MediaVerdict.BAD_TYPE)
     val type = MEDIA_TYPES[ext]
         ?: MEDIA_TYPES.values.firstOrNull { it.mime == mimeType }
-        ?: return if (sizeBytes > 25L * 1024 * 1024) {
+        ?: return if (sizeBytes > MAX_ATTACHMENT_MB * 1024L * 1024L) {
             MediaSelection(MediaVerdict.TOO_BIG_VIDEO, "file", mimeType ?: "application/octet-stream")
         } else {
             MediaSelection(MediaVerdict.OK, "file", mimeType ?: "application/octet-stream")

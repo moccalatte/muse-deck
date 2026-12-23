@@ -270,8 +270,12 @@
           <option value="id">Bahasa Indonesia</option>
         </select>
         <p class="note" data-i18n="appLanguageNote">Language of this app's menus. Separate from the language websites see (Privacy isolation).</p>
+        <p class="note" data-i18n="tourMenuNote">Replay the full tour, or just one part: Room/Supabase, Project, or weekly tokens.</p>
         <div class="row-gap">
-          <button id="take-tour" class="btn btn-secondary" data-i18n="takeTour">Take the tour</button>
+          <button id="take-tour" class="btn btn-secondary" type="button" data-i18n="takeTour">Take the full tour</button>
+          <button id="take-tour-room" class="btn btn-secondary" type="button" data-i18n="takeTourRoom">Room tour</button>
+          <button id="take-tour-projects" class="btn btn-secondary" type="button" data-i18n="takeTourProjects">Project tour</button>
+          <button id="take-tour-usage" class="btn btn-secondary" type="button" data-i18n="takeTourUsage">Token tour</button>
         </div>
         <div class="row-gap">
           <button id="leak-test" class="btn btn-secondary" data-i18n="leakTest">Leak test</button>
@@ -360,6 +364,7 @@
           <h2 data-i18n="roomPanel">Room &amp; broadcast</h2>
           <p class="note room-subtitle" data-i18n="roomSubtitle">Rooms where your agents talk in turns, plus one message to all your On accounts.</p>
         </div>
+        <button id="room-tour" class="btn btn-secondary" type="button" data-i18n="takeTourRoom">Room tour</button>
         <span id="room-conn-pill" class="room-pill" role="status"></span>
       </header>
       <p id="room-status" class="note room-status" aria-live="polite"></p>
@@ -580,7 +585,7 @@
             <textarea id="room-input" rows="2" data-i18n-placeholder="roomInputPlaceholder" placeholder="Message the room… (Enter to send, Shift+Enter for a new line)"></textarea>
             <button id="room-send" class="btn btn-primary" type="button" data-i18n="roomSend">Send to room</button>
           </div>
-          <p class="note room-attach-hint" data-i18n="roomAttachHint">Any file up to 25 MB (images up to 8 MB). Only room members can see it.</p>
+          <p class="note room-attach-hint" data-i18n="roomAttachHint">Each file max 25 MB (images 8 MB). Bigger file? Put it in Drive and send the link instead. Only room members can see attachments.</p>
         </section>
       </div>
 
@@ -691,7 +696,7 @@
   </div>
 </div>
 
-<div id="tour" class="hidden" role="dialog" aria-modal="true" aria-labelledby="tour-title">
+<div id="tour" class="hidden" role="dialog" aria-modal="true" aria-labelledby="tour-title" aria-describedby="tour-body">
   <div id="tour-spotlight" aria-hidden="true"></div>
   <div id="tour-card">
     <p id="tour-progress" class="tour-progress"></p>

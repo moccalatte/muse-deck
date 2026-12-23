@@ -327,6 +327,7 @@ pub fn init_script() -> &'static str {
   var pendingWorking = 0;
   var pendingNone = 0;
   var lastMutation = Date.now();
+  var lastScanAt = 0;
   var lastHeartbeat = 0;
   var mutationAtHeartbeat = 0;
 
@@ -642,6 +643,15 @@ pub fn init_script() -> &'static str {
 
   function scan() {
     if (document.readyState !== 'complete') return;
+    // Throttle, never skip outright: a hidden awake account
+    // still owes the shell its working/done/approval status,
+    // so it scans at most every 15s instead of paying the
+    // full classify() walk every 2s tick. The visible account
+    // keeps the 2s cadence (the interval itself).
+    var scanNow = Date.now();
+    var minScanGap = document.hidden ? 15000 : 0;
+    if (scanNow - lastScanAt < minScanGap) return;
+    lastScanAt = scanNow;
     // One signal navigation per tick (see scanUsage): a usage
     // send defers the status report to the next scan.
     try { if (scanUsage()) return; } catch (e) {}
@@ -958,5 +968,12 @@ mod tests {
         assert!(script.contains("muse.ai"));
         // Proven-absent halves ride the same token as 'n'.
         assert!(script.contains("'none'"));
+        // Hidden pages throttle to 15s, never skip forever:
+        // a background awake account must still report
+        // working/done/waiting-approval. Visible stays 2s.
+        assert!(script.contains("document.hidden ? 15000 : 0"));
+        assert!(script.contains("scanNow - lastScanAt < minScanGap"));
+        assert!(!script.contains("if (document.hidden) return;"));
+        assert!(script.contains("setInterval(scan, 2000)"));
     }
 }

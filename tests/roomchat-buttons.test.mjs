@@ -253,8 +253,11 @@ const oldSchema = (serverRole) => (fn) => {
   await sleep(10);
   $("room-modal-confirm").click();
   await sleep(40);
-  assert.ok(toasts.some((m) => m.includes("only the room owner")),
+  // Plain UI-language sentence, never the raw English server text.
+  assert.ok(toasts.some((m) => m.includes("Hanya owner room")),
     "server rejection is toasted at the button");
+  assert.ok(!toasts.some((m) => m.includes("only the room owner")),
+    "raw English server error must not reach the toast");
   ok("close rejected by server: error toasted, never silent");
 }
 
