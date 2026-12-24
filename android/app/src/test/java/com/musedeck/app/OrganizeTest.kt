@@ -81,8 +81,9 @@ class OrganizeTest {
                 )
             )
         )
+        // Quiet a long while is not urgent: working wins.
         assertEquals(
-            AgentStatus.STUCK_SUSPECTED,
+            AgentStatus.WORKING,
             folderAggregateStatus(
                 listOf(AgentStatus.WORKING, AgentStatus.STUCK_SUSPECTED)
             )
@@ -462,8 +463,9 @@ class OrganizeTest {
         assertEquals(
             "done", radarSuggestion(AgentStatus.DONE, "")
         )
+        // Quiet = still working (long task), never "stuck".
         assertEquals(
-            "stuck",
+            "running",
             radarSuggestion(AgentStatus.STUCK_SUSPECTED, "")
         )
         // Waiting for approval is its own state, not "stuck".
