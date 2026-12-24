@@ -72,7 +72,7 @@ fun onboardingStage(
 const val TOUR_STEP_COUNT = 9
 
 /** Jumlah langkah tour "Yang baru". */
-const val WHATS_NEW_STEP_COUNT = 8
+const val WHATS_NEW_STEP_COUNT = 9
 
 /**
  * Elemen nyata yang ditunjuk tiap langkah tour. Pemetaan
@@ -81,8 +81,9 @@ const val WHATS_NEW_STEP_COUNT = 8
  * (dulu langkah auto-approve menyorot Privasi).
  */
 enum class TourTarget {
-    CHAT_ROUTE, ACCOUNTS_LIST, ADD_ACCOUNT, DECISION_CHIPS,
-    PROJECTS, SETTINGS, PRIVACY_VPN, PRIVACY_ROUTE
+    CHAT_ROUTE, CHAT_NO_VPN, ACCOUNTS_LIST, ADD_ACCOUNT,
+    DECISION_CHIPS, PROJECTS, SETTINGS, PRIVACY_VPN,
+    PRIVACY_ROUTE
 }
 
 /** Target sorotan tour pertama per langkah (0-based). */
@@ -107,15 +108,18 @@ fun whatsNewTourTarget(step: Int): TourTarget = when (
     step.coerceIn(0, WHATS_NEW_STEP_COUNT - 1)
 ) {
     0 -> TourTarget.CHAT_ROUTE
-    1 -> TourTarget.PROJECTS
-    2 -> TourTarget.DECISION_CHIPS
+    // Mode tanpa VPN/proxy: baris ringkas di Chat, di bawah
+    // chip rute (kartu kembarnya ada di Akun).
+    1 -> TourTarget.CHAT_NO_VPN
+    2 -> TourTarget.PROJECTS
+    3 -> TourTarget.DECISION_CHIPS
     // Auto-approve diatur dari menu akun di daftar Akun.
-    3 -> TourTarget.ACCOUNTS_LIST
+    4 -> TourTarget.ACCOUNTS_LIST
     // Room & broadcast dibuka dari tab Setelan.
-    4 -> TourTarget.SETTINGS
+    5 -> TourTarget.SETTINGS
     // Sisa token: info akun ada di daftar Akun.
-    5 -> TourTarget.ACCOUNTS_LIST
-    6 -> TourTarget.PRIVACY_ROUTE
+    6 -> TourTarget.ACCOUNTS_LIST
+    7 -> TourTarget.PRIVACY_ROUTE
     else -> TourTarget.ACCOUNTS_LIST
 }
 
@@ -141,10 +145,11 @@ fun tourTopicStepIndices(topic: TourTopic): List<Int> = when (topic) {
     TourTopic.TOKEN -> listOf(6)
 }
 
-/** Versi tour "Yang baru" Android saat ini (paritas desktop).
- *  Naik ke 0.4.1: langkah Project, room/Supabase, dan sisa
- *  token baru — pengguna lama melihatnya sekali lagi. */
-const val WHATS_NEW_VERSION = "0.4.1"
+/** Versi tour "Yang baru" Android saat ini.
+ *  Naik ke 0.4.2: langkah mode tanpa VPN/proxy baru —
+ *  pengguna lama (termasuk yang sudah melihat 0.4.1)
+ *  melihatnya sekali lagi. */
+const val WHATS_NEW_VERSION = "0.4.2"
 
 /**
  * Tour "Yang baru" sekali tampil untuk pengguna lama hasil

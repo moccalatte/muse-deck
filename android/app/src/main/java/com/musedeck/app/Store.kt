@@ -284,6 +284,11 @@ class Store(context: Context) {
         // terdaftar yang config-nya hilang.
         saveProfiles(loadProfiles().filter { it.id != id })
         if (selectedProfileId == id) selectedProfileId = null
+        // Deleting the remembered previous profile while direct
+        // must leave nothing to restore: turning the no-VPN mode
+        // off then stays on with an honest message instead of
+        // resurrecting a deleted profile id.
+        if (lastVpnProfileId == id) lastVpnProfileId = null
         profileFile(id).delete()
     }
 
@@ -653,6 +658,20 @@ class Store(context: Context) {
         get() = prefs.getBoolean(KEY_VPN_DESIRED, false)
         set(value) { prefs.edit().putBoolean(KEY_VPN_DESIRED, value).commit() }
 
+    /**
+     * The previous VPN profile, remembered persistently so
+     * turning the no-VPN/proxy mode off can restore it across
+     * restart and process death. Only the profile id is stored,
+     * never config contents. Synchronous commit, like
+     * [vpnDesiredOn]: the value must be on disk before the route
+     * change it describes becomes visible.
+     */
+    var lastVpnProfileId: String?
+        get() = prefs.getString(KEY_LAST_VPN_PROFILE, null)
+        set(value) {
+            prefs.edit().putString(KEY_LAST_VPN_PROFILE, value).commit()
+        }
+
     private fun profileFile(id: String): File {
         // id selalu UUID dari kita; tetap saring supaya tidak ada path traversal.
         val safe = id.replace(Regex("[^A-Za-z0-9-]"), "")
@@ -836,6 +855,7 @@ class Store(context: Context) {
         private const val KEY_PROFILES = "profiles"
         private const val KEY_SELECTED_PROFILE = "selectedProfileId"
         private const val KEY_VPN_DESIRED = "vpnDesiredOn"
+        private const val KEY_LAST_VPN_PROFILE = "lastVpnProfileId"
         private const val KEY_TZ_MODE = "isolationTzMode"
         private const val KEY_TZ_CUSTOM = "isolationTzCustom"
         private const val KEY_LANG_MODE = "isolationLangMode"

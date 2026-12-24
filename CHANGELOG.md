@@ -5,6 +5,15 @@ All notable changes to Muse Deck. Release downloads and checksums are on
 
 ## Unreleased
 
+- **No VPN/proxy mode (desktop)**: a switch at the top of the
+  Accounts panel opens Muse right away on your real connection —
+  no VPN, no proxy, no paused fail-closed page. Turning it on
+  warns first (your real IP becomes visible to Muse and sites;
+  timezone/language isolation still follows Privacy settings),
+  and turning it off restores your previous VPN/proxy route,
+  remembered across restarts and carried in backups — or, with
+  none remembered, connects your selected VPN profile. With
+  neither it stays Direct and says so.
 - **Project labels, status + decision notes (desktop +
   Android)**: saved side chats can carry free-form labels
   (automatic colour per label; tap a label or use the filter

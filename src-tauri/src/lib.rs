@@ -177,7 +177,11 @@ struct AppState {
     direct_ip: Mutex<Option<String>>,
     message: Mutex<Option<String>>,
     route_lock: Arc<Mutex<()>>,
-    generation: AtomicU64,
+    /// Generation + lock serializing route requests against
+    /// applies (see route::RouteGate): bump+persist and
+    /// check+flip are each atomic, so a stale apply can never
+    /// unblock traffic or re-persist after a newer request.
+    route_gate: route::RouteGate,
     forwarder: Arc<Forwarder>,
     /// True while a shell modal is open. Account webviews are native and
     /// layered above the shell, so they must stay hidden then or they
@@ -314,6 +318,15 @@ struct Snapshot {
     profiles: Vec<ProfileSnapshot>,
     selected_profile_id: Option<String>,
     route: RoutePref,
+    /// Whether turning "no VPN/proxy mode" off restores a
+    /// remembered previous route. A boolean only: the remembered
+    /// route's details stay in the backend.
+    can_restore_previous_route: bool,
+    /// Whether turning the mode off instead falls back to
+    /// connecting the selected VPN profile (no previous route
+    /// remembered). Kept separate so the shell copy never calls
+    /// the fallback a "restore".
+    no_vpn_off_connects_vpn_profile: bool,
     phase: Phase,
     public_ip: Option<String>,
     direct_ip: Option<String>,
@@ -459,6 +472,9 @@ fn sanitize_loaded_state(state: &mut store::State) {
         .auto_approve_log
         .retain(|entry| account_ids.contains(&entry.account_id));
     state.sanitize_organize();
+    // A remembered previous route pointing at a deleted profile
+    // must not be restored by the no-VPN toggle after a restart.
+    state.sanitize_previous_route();
 }
 
 fn current_effective(store: &Store) -> isolation::EffectiveIsolation {
@@ -909,6 +925,8 @@ fn snapshot(app: &AppHandle) -> Snapshot {
             .collect(),
         selected_profile_id: store.state.selected_profile_id.clone(),
         route: store.state.route.clone(),
+        can_restore_previous_route: store.state.has_restorable_previous_route(),
+        no_vpn_off_connects_vpn_profile: store.state.no_vpn_off_falls_back_to_vpn(),
         phase,
         public_ip,
         direct_ip,
@@ -2115,63 +2133,104 @@ fn ensure_direct_baseline(state: &AppState) {
     }
 }
 
-/// Apply a route end to end. Runs on a blocking thread; serialized by
-/// `route_lock`, with a generation check so a superseded attempt never
-/// unblocks traffic.
+/// Install a verified tunnel engine only if this attempt is still
+/// the newest route request. The generation check runs while
+/// holding the engine lock, and the Direct escape takes the engine
+/// under the same lock: either the install happens first and
+/// Direct stops the installed engine, or Direct's request bumps
+/// the generation first and the stale tunnel is handed back to be
+/// stopped — never left running behind a Direct route.
+fn install_engine(
+    state: &AppState,
+    generation: u64,
+    engine: tunnel::Engine,
+) -> Result<(), tunnel::Engine> {
+    let mut slot = state.engine.lock().unwrap();
+    if !state.route_gate.is_current(generation) {
+        return Err(engine);
+    }
+    *slot = Some(engine);
+    Ok(())
+}
+
+/// Take the installed engine only if this attempt is still the
+/// newest request, atomically against a newer request registering
+/// (route gate). Without this, a stale Direct apply could stop
+/// the engine a newer VPN apply just installed, then discover it
+/// was superseded and leave a Connected phase pointing at a dead
+/// tunnel. The caller stops the taken engine outside the gate.
+/// Err(()) means superseded: touch nothing.
+fn take_engine_if_current(state: &AppState, generation: u64) -> Result<Option<tunnel::Engine>, ()> {
+    state
+        .route_gate
+        .run_if_current(generation, || state.engine.lock().unwrap().take())
+        .ok_or(())
+}
+
+/// Apply a route end to end. Non-direct attempts are serialized by
+/// `route_lock`; Direct runs immediately (see `request_route`).
+/// A generation check keeps a superseded attempt from ever
+/// unblocking traffic on its route.
 fn apply_route(app: &AppHandle, pref: RoutePref, generation: u64) {
     let state = app.state::<AppState>();
-    let superseded = |state: &AppState| state.generation.load(Ordering::SeqCst) != generation;
-    if superseded(&state) {
-        // A newer request is already queued: do not persist this
-        // stale preference, flip the phase, or touch the forwarder.
-        // (A crash here used to restore the superseded route.)
+    let superseded = |state: &AppState| !state.route_gate.is_current(generation);
+    // The desired route was already persisted by request_route,
+    // atomically with the generation bump (route gate). An apply
+    // never re-persists: a stale apply writing its preference
+    // after a newer request persisted is exactly how a restart
+    // used to restore the superseded route.
+    //
+    // The initial phase/message/block/hide runs under the gate
+    // with the generation rechecked inside it, so a superseded
+    // apply cannot clobber the newer route's phase or forwarder
+    // (e.g. re-block a Direct route that already flipped).
+    let started = state.route_gate.run_if_current(generation, || {
+        if pref.is_direct() {
+            set_phase(app, Event::BeginDirect);
+        } else {
+            set_phase(app, Event::BeginConnect);
+        }
+        // Keep an automatic-reconnect notice visible while it runs; any
+        // other stale message is cleared. Success/failure overwrite it.
+        let keep_reconnect_notice = state
+            .message
+            .lock()
+            .unwrap()
+            .as_deref()
+            .map(|m| m.starts_with("Reconnecting"))
+            .unwrap_or(false);
+        if !keep_reconnect_notice {
+            set_message(app, None);
+        }
+        // Block first: the forwarder rejects everything and aborts live
+        // connections, and account pages hide. Webviews themselves are
+        // never destroyed for a route change.
+        state.forwarder.set_mode(Upstream::Blocked);
+        hide_account_webviews(app);
+    });
+    if started.is_none() {
         return;
     }
-
-    // Persist the desired route first: a restart must restore (and block
-    // on) the same route instead of silently going direct.
-    {
-        let mut store = state.store.lock().unwrap();
-        store.state.route = pref.clone();
-        let _ = store.save_state();
-    }
-
-    if pref.is_direct() {
-        set_phase(app, Event::BeginDirect);
-    } else {
-        set_phase(app, Event::BeginConnect);
-    }
-    // Keep an automatic-reconnect notice visible while it runs; any
-    // other stale message is cleared. Success/failure overwrite it.
-    let keep_reconnect_notice = state
-        .message
-        .lock()
-        .unwrap()
-        .as_deref()
-        .map(|m| m.starts_with("Reconnecting"))
-        .unwrap_or(false);
-    if !keep_reconnect_notice {
-        set_message(app, None);
-    }
     emit_state(app);
-
-    // Block first: the forwarder rejects everything and aborts live
-    // connections, and account pages hide. Webviews themselves are
-    // never destroyed for a route change.
-    state.forwarder.set_mode(Upstream::Blocked);
-    hide_account_webviews(app);
 
     let result: Result<(Upstream, Option<String>), String> = (|| {
         match &pref {
             RoutePref::Direct => {
-                if let Some(mut tunnel) = state.engine.lock().unwrap().take() {
-                    tunnel.stop();
+                match take_engine_if_current(&state, generation) {
+                    Ok(Some(mut tunnel)) => tunnel.stop(),
+                    Ok(None) => {}
+                    Err(()) => return Err("__superseded__".to_string()),
                 }
-                let direct = ip::probe_public_ip(None).ok();
-                if let Some(ip) = &direct {
-                    *state.direct_ip.lock().unwrap() = Some(ip.clone());
-                }
-                Ok((Upstream::Direct, direct))
+                // No synchronous IP probe here: Direct is the
+                // explicit "use my real connection now" escape, and
+                // probing three echo endpoints could pause account
+                // pages for tens of seconds on a slow network —
+                // the fail-closed placeholder this mode exists to
+                // leave. The public IP is refreshed in the
+                // background after traffic is unblocked (see the
+                // success path); until then it honestly shows as
+                // unavailable rather than a stale address.
+                Ok((Upstream::Direct, None))
             }
             RoutePref::Vpn => {
                 let (profile_id, conf_text) = {
@@ -2208,13 +2267,21 @@ fn apply_route(app: &AppHandle, pref: RoutePref, generation: u64) {
                 let _ = profile_id;
                 let parsed = wgconf::parse_wireguard_conf(&conf_text).map_err(|e| e.0)?;
 
+                // A stale attempt must not spend probe time (or
+                // stop the live engine) once a newer request —
+                // e.g. the Direct escape — has superseded it.
+                if superseded(&state) {
+                    return Err("__superseded__".to_string());
+                }
                 // Baseline direct IP before the tunnel exists.
                 ensure_direct_baseline(&state);
                 if superseded(&state) {
                     return Err("__superseded__".to_string());
                 }
-                if let Some(mut old) = state.engine.lock().unwrap().take() {
-                    old.stop();
+                match take_engine_if_current(&state, generation) {
+                    Ok(Some(mut old)) => old.stop(),
+                    Ok(None) => {}
+                    Err(()) => return Err("__superseded__".to_string()),
                 }
                 let socks_port = tunnel::pick_socks_port()?;
                 let runtime_conf =
@@ -2246,7 +2313,12 @@ fn apply_route(app: &AppHandle, pref: RoutePref, generation: u64) {
                         "The public IP did not change ({route_ip}), so the VPN is not actually carrying traffic. Account traffic stays blocked."
                     ));
                 }
-                *state.engine.lock().unwrap() = Some(tunnel::Engine::Wireproxy(tunnel));
+                if let Err(mut stale) =
+                    install_engine(&state, generation, tunnel::Engine::Wireproxy(tunnel))
+                {
+                    stale.stop();
+                    return Err("__superseded__".to_string());
+                }
                 Ok((
                     Upstream::Socks5 {
                         host: "127.0.0.1".to_string(),
@@ -2263,10 +2335,18 @@ fn apply_route(app: &AppHandle, pref: RoutePref, generation: u64) {
                 port,
                 username,
             } => {
-                if let Some(mut tunnel) = state.engine.lock().unwrap().take() {
-                    tunnel.stop();
+                if superseded(&state) {
+                    return Err("__superseded__".to_string());
+                }
+                match take_engine_if_current(&state, generation) {
+                    Ok(Some(mut tunnel)) => tunnel.stop(),
+                    Ok(None) => {}
+                    Err(()) => return Err("__superseded__".to_string()),
                 }
                 ensure_direct_baseline(&state);
+                if superseded(&state) {
+                    return Err("__superseded__".to_string());
+                }
                 let password = {
                     let store = state.store.lock().unwrap();
                     match store.vault_get(MANUAL_PASSWORD_KEY) {
@@ -2361,12 +2441,20 @@ fn apply_route(app: &AppHandle, pref: RoutePref, generation: u64) {
                     (meta, link_text, ui_lang(&store))
                 };
                 let parsed = altroute::parse_link(&link_text, lang)?;
+                // A stale attempt must not spend probe time (or
+                // stop the live engine) once a newer request —
+                // e.g. the Direct escape — has superseded it.
+                if superseded(&state) {
+                    return Err("__superseded__".to_string());
+                }
                 ensure_direct_baseline(&state);
                 if superseded(&state) {
                     return Err("__superseded__".to_string());
                 }
-                if let Some(mut old) = state.engine.lock().unwrap().take() {
-                    old.stop();
+                match take_engine_if_current(&state, generation) {
+                    Ok(Some(mut old)) => old.stop(),
+                    Ok(None) => {}
+                    Err(()) => return Err("__superseded__".to_string()),
                 }
                 let socks_port = tunnel::pick_socks_port()?;
                 let config = altroute::build_xray_config(&parsed, socks_port).to_string();
@@ -2381,7 +2469,12 @@ fn apply_route(app: &AppHandle, pref: RoutePref, generation: u64) {
                 }
                 match verify_local_socks_route(&state, socks_port, &meta.summary) {
                     Ok(result) => {
-                        *state.engine.lock().unwrap() = Some(tunnel::Engine::Xray(engine));
+                        if let Err(mut stale) =
+                            install_engine(&state, generation, tunnel::Engine::Xray(engine))
+                        {
+                            stale.stop();
+                            return Err("__superseded__".to_string());
+                        }
                         Ok(result)
                     }
                     Err(message) => {
@@ -2422,12 +2515,20 @@ fn apply_route(app: &AppHandle, pref: RoutePref, generation: u64) {
                             .to_string()
                     })?;
                 let username = meta.username.clone().unwrap_or_default();
+                // A stale attempt must not spend probe time (or
+                // stop the live engine) once a newer request —
+                // e.g. the Direct escape — has superseded it.
+                if superseded(&state) {
+                    return Err("__superseded__".to_string());
+                }
                 ensure_direct_baseline(&state);
                 if superseded(&state) {
                     return Err("__superseded__".to_string());
                 }
-                if let Some(mut old) = state.engine.lock().unwrap().take() {
-                    old.stop();
+                match take_engine_if_current(&state, generation) {
+                    Ok(Some(mut old)) => old.stop(),
+                    Ok(None) => {}
+                    Err(()) => return Err("__superseded__".to_string()),
                 }
                 let socks_port = tunnel::pick_socks_port()?;
                 let (mut engine, fingerprint) =
@@ -2460,7 +2561,12 @@ fn apply_route(app: &AppHandle, pref: RoutePref, generation: u64) {
                 }
                 match verify_local_socks_route(&state, socks_port, "SSH tunnel") {
                     Ok(result) => {
-                        *state.engine.lock().unwrap() = Some(tunnel::Engine::Ssh(engine));
+                        if let Err(mut stale) =
+                            install_engine(&state, generation, tunnel::Engine::Ssh(engine))
+                        {
+                            stale.stop();
+                            return Err("__superseded__".to_string());
+                        }
                         Ok(result)
                     }
                     Err(message) => {
@@ -2472,25 +2578,12 @@ fn apply_route(app: &AppHandle, pref: RoutePref, generation: u64) {
         }
     })();
 
-    if superseded(&state) {
-        // A newer route request is queued; leave traffic blocked for it.
-        return;
-    }
-
-    if *state.locked.lock().unwrap() {
-        // Locked: account traffic stays blocked whatever the route
-        // result was. Unlocking re-applies the route and re-verifies.
-        state.forwarder.set_mode(Upstream::Blocked);
-        hide_account_webviews(app);
-        set_phase(app, Event::BeginConnect);
-        set_message(
-            app,
-            Some("Locked. Unlock Muse Deck to restore the route.".to_string()),
-        );
-        emit_state(app);
-        return;
-    }
-
+    // Every terminal flip below rechecks the generation inside
+    // the route gate, immediately before touching the forwarder
+    // or phase, atomically against a newer request registering.
+    // A bare check here followed by the flip was the C1 race: a
+    // toggle-off landing between them blocked traffic, then the
+    // stale Direct apply flipped the forwarder to the real IP.
     let was_reconnecting = state
         .message
         .lock()
@@ -2500,46 +2593,70 @@ fn apply_route(app: &AppHandle, pref: RoutePref, generation: u64) {
         .unwrap_or(false);
     match result {
         Ok((upstream, public_ip)) => {
-            if was_reconnecting && !pref.is_direct() {
+            // Locked is decided inside the same gated section:
+            // lock_app sets `locked` before blocking, so either
+            // this section sees it and never flips, or the flip
+            // lands first and lock_app blocks right after.
+            enum Flip {
+                Flipped,
+                Locked,
+            }
+            let flip = state.route_gate.run_if_current(generation, || {
+                if *state.locked.lock().unwrap() {
+                    // Locked: account traffic stays blocked whatever
+                    // the route result was. Unlocking re-applies
+                    // the route and re-verifies.
+                    state.forwarder.set_mode(Upstream::Blocked);
+                    hide_account_webviews(app);
+                    close_auth_popups(app);
+                    set_phase(app, Event::BeginConnect);
+                    set_message(
+                        app,
+                        Some("Locked. Unlock Muse Deck to restore the route.".to_string()),
+                    );
+                    return Flip::Locked;
+                }
+                *state.public_ip.lock().unwrap() = public_ip;
+                if pref.is_direct() {
+                    set_phase(app, Event::DirectReady);
+                } else {
+                    set_phase(app, Event::Verified);
+                }
+                set_message(app, None);
+                // Flip the forwarder to the verified upstream.
+                state.forwarder.set_mode(upstream);
+                Flip::Flipped
+            });
+            match flip {
+                // Superseded: the newer request owns the forwarder
+                // and phase now; touch nothing.
+                None => return,
+                Some(Flip::Locked) => {
+                    emit_state(app);
+                    return;
+                }
+                Some(Flip::Flipped) => {}
+            }
+            if was_reconnecting && !pref.is_direct() && !superseded(&state) {
                 notify(
                     app,
-                    "Muse Deck — reconnected",
+                    "Muse Deck \u{2014} reconnected",
                     "The route is verified again and account pages are back.",
                 );
             }
-            *state.public_ip.lock().unwrap() = public_ip;
-            if pref.is_direct() {
-                set_phase(app, Event::DirectReady);
-            } else {
-                set_phase(app, Event::Verified);
-            }
-            set_message(app, None);
-            // Flip the forwarder to the verified upstream, make sure the
-            // permanent account webviews exist, show the active one, and
-            // reload pages that were open on the old route.
-            state.forwarder.set_mode(upstream);
-            // Lock may have engaged after the check above but before
-            // this flip; lock_app sets locked before blocking, so a
-            // recheck after the flip closes the race either way.
-            if *state.locked.lock().unwrap() {
-                state.forwarder.set_mode(Upstream::Blocked);
-                hide_account_webviews(app);
-                close_auth_popups(app);
-                set_phase(app, Event::BeginConnect);
-                set_message(
-                    app,
-                    Some("Locked. Unlock Muse Deck to restore the route.".to_string()),
-                );
-                emit_state(app);
-                return;
-            }
+            // Make sure the permanent account webviews exist, show
+            // the active one, and reload pages that were open on
+            // the old route. These read current state (phase,
+            // store) rather than this attempt's, so a newer
+            // request landing meanwhile keeps them honest: pages
+            // stay hidden while its route is blocked/connecting.
             match ensure_account_webviews(app) {
                 Ok(existing_labels) => {
                     // Activity: a route change that actually
                     // applied. The startup restore (no previous
                     // kind) and same-kind reconnects are not
                     // changes; detail is the kind label only.
-                    {
+                    if !superseded(&state) {
                         let kind = pref.kind_label();
                         let mut last = state.last_applied_route_kind.lock().unwrap();
                         let changed = last.is_some_and(|prev| prev != kind);
@@ -2560,33 +2677,79 @@ fn apply_route(app: &AppHandle, pref: RoutePref, generation: u64) {
                 }
                 Err(e) => {
                     // Never leave a half-open state: block again and
-                    // surface Retry / Use Direct in the UI.
-                    state.forwarder.set_mode(Upstream::Blocked);
-                    hide_account_webviews(app);
-                    *state.public_ip.lock().unwrap() = None;
-                    set_phase(app, Event::Failed);
-                    set_message(app, Some(e));
+                    // surface Retry / Use Direct in the UI — but only
+                    // if this attempt is still the newest; a stale
+                    // failure must not block the newer route.
+                    let blocked = state.route_gate.run_if_current(generation, || {
+                        state.forwarder.set_mode(Upstream::Blocked);
+                        hide_account_webviews(app);
+                        *state.public_ip.lock().unwrap() = None;
+                        set_phase(app, Event::Failed);
+                        set_message(app, Some(e));
+                    });
+                    if blocked.is_none() {
+                        return;
+                    }
                 }
+            }
+            if pref.is_direct() && !superseded(&state) {
+                // Refresh the displayed public IP in the
+                // background; Direct traffic is already flowing
+                // and must never wait on an echo service. A route
+                // change, lock, or failure during the probe makes
+                // the result stale, so it is dropped. The write
+                // itself is gated so it cannot land after a newer
+                // request registered.
+                let app_probe = app.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let state = app_probe.state::<AppState>();
+                    if !state.route_gate.is_current(generation) || *state.locked.lock().unwrap() {
+                        return;
+                    }
+                    if let Ok(ip) = ip::probe_public_ip(None) {
+                        let wrote = state.route_gate.run_if_current(generation, || {
+                            if !*state.locked.lock().unwrap()
+                                && state.machine.lock().unwrap().phase == Phase::Off
+                            {
+                                *state.direct_ip.lock().unwrap() = Some(ip.clone());
+                                *state.public_ip.lock().unwrap() = Some(ip);
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                        if wrote == Some(true) {
+                            emit_state(&app_probe);
+                        }
+                    }
+                });
             }
             emit_state(app);
         }
         Err(message) if message == "__superseded__" => {}
         Err(message) => {
-            state.forwarder.set_mode(Upstream::Blocked);
-            hide_account_webviews(app);
-            // A failed auto-reconnect attempt is not the end of the
-            // budget: schedule the next attempt (capped) instead of
-            // landing in Failed after "attempt 1 of 3".
-            if was_reconnecting
-                && !pref.is_direct()
-                && !*state.locked.lock().unwrap()
-                && schedule_auto_reconnect(app, &pref, &message)
-            {
-                return;
+            // Gated like the success flip: a stale failure must
+            // not re-block (or re-phase) a newer route that has
+            // already flipped, e.g. Direct after a tunnel error.
+            let handled = state.route_gate.run_if_current(generation, || {
+                state.forwarder.set_mode(Upstream::Blocked);
+                hide_account_webviews(app);
+                // A failed auto-reconnect attempt is not the end of the
+                // budget: schedule the next attempt (capped) instead of
+                // landing in Failed after "attempt 1 of 3".
+                if was_reconnecting
+                    && !pref.is_direct()
+                    && !*state.locked.lock().unwrap()
+                    && schedule_auto_reconnect(app, &pref, &message)
+                {
+                    return;
+                }
+                set_phase(app, Event::Failed);
+                set_message(app, Some(message));
+            });
+            if handled.is_some() {
+                emit_state(app);
             }
-            set_phase(app, Event::Failed);
-            set_message(app, Some(message));
-            emit_state(app);
         }
     }
 }
@@ -2606,21 +2769,51 @@ fn percent_encode(s: &str) -> String {
 
 fn request_route(app: AppHandle, pref: RoutePref) {
     let state = app.state::<AppState>();
-    let generation = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
-    // Fail closed immediately, not when the queued apply eventually
-    // runs: apply_route is serialized behind any in-flight attempt
-    // (tunnel start + probes can take tens of seconds), and until
-    // now pages kept loading on the old route after the user had
-    // already switched profile/route or deleted the active one.
-    if pref.is_direct() {
-        set_phase(&app, Event::BeginDirect);
-    } else {
-        set_phase(&app, Event::BeginConnect);
-    }
-    state.forwarder.set_mode(Upstream::Blocked);
-    hide_account_webviews(&app);
-    close_auth_popups(&app);
+    // Bump + persist + fail-closed block are one gated section:
+    // the generation bump, persisting the desired route (and the
+    // remembered previous non-direct route), setting the
+    // connecting phase, and blocking the forwarder cannot
+    // interleave with a racing request or a stale apply's flip.
+    // So the persisted route is always the newest request's (a
+    // crash/restart mid-apply restores the newest desire, never
+    // a superseded Direct), the snapshot the shell renders —
+    // including the Accounts-panel no-VPN toggle — reflects it at
+    // once, and traffic fails closed immediately instead of when
+    // a queued apply eventually runs (non-direct applies are
+    // serialized behind any in-flight attempt, whose tunnel
+    // start + probes can take tens of seconds; pages must not
+    // keep loading on the old route meanwhile).
+    let generation = state.route_gate.request(|| {
+        {
+            let mut store = state.store.lock().unwrap();
+            store.state.apply_route_preference(pref.clone());
+            let _ = store.save_state();
+        }
+        if pref.is_direct() {
+            set_phase(&app, Event::BeginDirect);
+        } else {
+            set_phase(&app, Event::BeginConnect);
+        }
+        state.forwarder.set_mode(Upstream::Blocked);
+        hide_account_webviews(&app);
+        close_auth_popups(&app);
+    });
     emit_state(&app);
+    if pref.is_direct() {
+        // Direct is the explicit escape hatch ("no VPN/proxy
+        // mode", Use Direct): it must not queue behind a stuck
+        // tunnel attempt's probes, or Muse stays on the paused
+        // fail-closed page the user just asked to leave. Running
+        // it concurrently is safe because the gated bump above
+        // supersedes the in-flight attempt — its terminal flip
+        // rechecks the generation inside the gate and never runs
+        // (see apply_route), and it can no longer install or
+        // stop an engine (install_engine / take_engine_if_current).
+        tauri::async_runtime::spawn_blocking(move || {
+            apply_route(&app, pref, generation);
+        });
+        return;
+    }
     let lock = state.route_lock.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = lock.lock().unwrap();
@@ -2637,6 +2830,12 @@ fn get_snapshot(app: AppHandle) -> Snapshot {
 
 #[tauri::command]
 async fn set_route(app: AppHandle, pref: RoutePref) -> Result<Snapshot, String> {
+    // Route changes are account-traffic decisions: while locked
+    // they wait for unlock, like every other sensitive command.
+    // (Unlock/startup/auto-reconnect use request_route directly.)
+    if *app.state::<AppState>().locked.lock().unwrap() {
+        return Err("Muse Deck is locked.".to_string());
+    }
     if let RoutePref::Manual { host, port, .. } = &pref {
         let host = host.trim();
         if host.is_empty() || *port == 0 {
@@ -2661,6 +2860,9 @@ async fn set_route(app: AppHandle, pref: RoutePref) -> Result<Snapshot, String> 
 
 #[tauri::command]
 async fn retry_route(app: AppHandle) -> Result<Snapshot, String> {
+    if *app.state::<AppState>().locked.lock().unwrap() {
+        return Err("Muse Deck is locked.".to_string());
+    }
     let pref = {
         let state = app.state::<AppState>();
         let store = state.store.lock().unwrap();
@@ -2671,25 +2873,90 @@ async fn retry_route(app: AppHandle) -> Result<Snapshot, String> {
     Ok(snapshot(&app))
 }
 
+/// Outcome of the Accounts-panel "no VPN/proxy mode" toggle. The
+/// snapshot already carries the resulting route (the toggle is
+/// derived from it, never from local UI state);
+/// `nothing_to_restore` tells the shell to explain honestly why
+/// turning the mode off kept Direct instead of inventing a route.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NoVpnModeResult {
+    snapshot: Snapshot,
+    nothing_to_restore: bool,
+}
+
+/// Toggle "no VPN/proxy mode" from the Accounts panel.
+/// On = Direct right away (the shell confirms the real-IP warning
+/// first; cancel never reaches here). Off = restore the previous
+/// non-direct route remembered in backend state — VPN, manual
+/// proxy, Xray or SSH — else the VPN when a profile exists, else
+/// stay Direct and report `nothing_to_restore`. Idempotent: a
+/// repeated request for the state already in effect (rapid
+/// double-click, stale UI) changes nothing and churns no route.
+#[tauri::command]
+async fn set_no_vpn_mode(app: AppHandle, enabled: bool) -> Result<NoVpnModeResult, String> {
+    if *app.state::<AppState>().locked.lock().unwrap() {
+        return Err("Muse Deck is locked.".to_string());
+    }
+    let mut nothing_to_restore = false;
+    let target = {
+        let state = app.state::<AppState>();
+        let mut store = state.store.lock().unwrap();
+        if enabled {
+            if store.state.route.is_direct() {
+                None
+            } else {
+                Some(RoutePref::Direct)
+            }
+        } else if !store.state.route.is_direct() {
+            None
+        } else {
+            match store.state.restorable_previous_route() {
+                Some(route) => Some(route),
+                None => {
+                    // Drop any dangling memory so the snapshot's
+                    // can-restore flag and the next attempt agree
+                    // with what just happened.
+                    if store.state.previous_non_direct_route.is_some() {
+                        store.state.previous_non_direct_route = None;
+                        store.save_state()?;
+                    }
+                    nothing_to_restore = true;
+                    None
+                }
+            }
+        }
+    };
+    if let Some(pref) = target {
+        // A manual route action resets the auto-reconnect budget.
+        *app.state::<AppState>().reconnect_attempts.lock().unwrap() = 0;
+        request_route(app.clone(), pref);
+    }
+    Ok(NoVpnModeResult {
+        snapshot: snapshot(&app),
+        nothing_to_restore,
+    })
+}
+
 #[tauri::command]
 async fn check_ip(app: AppHandle) -> Result<Snapshot, String> {
     let (phase, proxy, generation) = {
         let state = app.state::<AppState>();
         let phase = state.machine.lock().unwrap().phase;
         let proxy = state.forwarder.proxy_url();
-        (phase, proxy, state.generation.load(Ordering::SeqCst))
+        (phase, proxy, state.route_gate.current())
     };
     let app_clone = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = app_clone.state::<AppState>();
         // A route change during the probe makes the result stale:
         // writing it would show the old route's IP as current.
-        if state.generation.load(Ordering::SeqCst) != generation {
+        if !state.route_gate.is_current(generation) {
             return;
         }
         // Recheck after the probe too: a route change mid-probe
         // makes the result describe the old route.
-        let fresh = |state: &AppState| state.generation.load(Ordering::SeqCst) == generation;
+        let fresh = |state: &AppState| state.route_gate.is_current(generation);
         match phase {
             Phase::Connected => {
                 if let Ok(ip) = ip::probe_public_ip(Some(proxy.as_str())) {
@@ -2708,7 +2975,7 @@ async fn check_ip(app: AppHandle) -> Result<Snapshot, String> {
             }
             _ => {}
         }
-        if state.generation.load(Ordering::SeqCst) == generation {
+        if state.route_gate.is_current(generation) {
             emit_state(&app_clone);
         }
     });
@@ -4324,6 +4591,9 @@ async fn delete_profile(app: AppHandle, profile_id: String) -> Result<Snapshot, 
         let was_selected = store.state.selected_profile_id.as_deref() == Some(profile_id.as_str());
         let route_is_vpn = matches!(store.state.route, RoutePref::Vpn);
         store.state.profiles.retain(|p| p.id != profile_id);
+        // Last profile gone: a remembered VPN route has nothing
+        // left to restore through.
+        store.state.forget_deleted_vpn_profiles();
         if was_selected {
             store.state.selected_profile_id = store.state.profiles.first().map(|p| p.id.clone());
         }
@@ -4547,6 +4817,9 @@ async fn delete_alt_profile(app: AppHandle, profile_id: String) -> Result<Snapsh
         }
         let was_active = store.state.route.alt_profile_id() == Some(profile_id.as_str());
         store.state.alt_profiles.retain(|p| p.id != profile_id);
+        // A remembered previous route must not restore a deleted
+        // profile when no-VPN mode is turned off later.
+        store.state.forget_deleted_alt_profile(&profile_id);
         store.vault_remove(&profile_id)?;
         if was_active {
             store.state.route = RoutePref::Direct;
@@ -6401,39 +6674,56 @@ const MAX_AUTO_RECONNECTS: u32 = 3;
 /// either auto-reconnect with backoff or land in an honest Failed
 /// state once the attempt budget is spent. Pages stay hidden/blocked
 /// for the whole reconnect; nothing ever falls back to the real IP.
-fn handle_route_drop(app: &AppHandle, reason: &str) {
-    notify(
-        app,
-        "Muse Deck — route dropped",
-        "Account traffic is blocked (fail-closed) while Muse Deck reconnects.",
-    );
+fn handle_route_drop(app: &AppHandle, reason: &str, generation: u64) {
     let state = app.state::<AppState>();
-    if let Some(mut tunnel) = state.engine.lock().unwrap().take() {
+    // Gated on the generation the monitor observed: if the user
+    // already switched route (e.g. no-VPN mode on) while the
+    // monitor was probing, this drop is stale and must not stop
+    // the newer engine, re-block its forwarder, or strand the
+    // app in Failed. The newer request owns the route now.
+    enum Drop {
+        ReapplyDirect(RoutePref),
+        Handled,
+    }
+    let mut taken_engine = None;
+    let outcome = state.route_gate.run_if_current(generation, || {
+        notify(
+            app,
+            "Muse Deck \u{2014} route dropped",
+            "Account traffic is blocked (fail-closed) while Muse Deck reconnects.",
+        );
+        taken_engine = state.engine.lock().unwrap().take();
+        state.forwarder.set_mode(Upstream::Blocked);
+        hide_account_webviews(app);
+        close_auth_popups(app);
+        let pref = {
+            let store = state.store.lock().unwrap();
+            store.state.route.clone()
+        };
+        if pref.is_direct() {
+            // Direct preference with a Connected phase should not
+            // happen (the monitor only watches Connected), but
+            // re-applying Direct is the safe landing either way.
+            // Done outside the gate: request_route takes it.
+            return Drop::ReapplyDirect(pref);
+        }
+        if !schedule_auto_reconnect(app, &pref, reason) {
+            set_phase(app, Event::Failed);
+            set_message(
+                app,
+                Some(format!(
+                    "{reason} Automatic reconnect gave up after {MAX_AUTO_RECONNECTS} attempts. Account traffic stays blocked so nothing leaks on your real IP. Try again or switch to Direct."
+                )),
+            );
+            emit_state(app);
+        }
+        Drop::Handled
+    });
+    if let Some(mut tunnel) = taken_engine {
         tunnel.stop();
     }
-    state.forwarder.set_mode(Upstream::Blocked);
-    hide_account_webviews(app);
-    close_auth_popups(app);
-    let pref = {
-        let store = state.store.lock().unwrap();
-        store.state.route.clone()
-    };
-    if pref.is_direct() {
-        // The user already switched to Direct while the monitor was
-        // probing; a stale drop must not strand the app in Failed
-        // with a direct preference. Re-apply Direct instead.
+    if let Some(Drop::ReapplyDirect(pref)) = outcome {
         request_route(app.clone(), pref);
-        return;
-    }
-    if !schedule_auto_reconnect(app, &pref, reason) {
-        set_phase(app, Event::Failed);
-        set_message(
-            app,
-            Some(format!(
-                "{reason} Automatic reconnect gave up after {MAX_AUTO_RECONNECTS} attempts. Account traffic stays blocked so nothing leaks on your real IP. Try again or switch to Direct."
-            )),
-        );
-        emit_state(app);
     }
 }
 
@@ -6461,7 +6751,7 @@ fn schedule_auto_reconnect(app: &AppHandle, pref: &RoutePref, reason: &str) -> b
     emit_state(app);
     let app_clone = app.clone();
     let pref = pref.clone();
-    let generation = state.generation.load(Ordering::SeqCst);
+    let generation = state.route_gate.current();
     std::thread::spawn(move || {
         // Backoff: 2s, 4s, 8s. If the user picked another route in
         // the meantime, their choice wins and this attempt dies.
@@ -6469,7 +6759,7 @@ fn schedule_auto_reconnect(app: &AppHandle, pref: &RoutePref, reason: &str) -> b
         // the same preference, which pref+phase alone cannot see.
         std::thread::sleep(std::time::Duration::from_secs(1u64 << attempt));
         let state = app_clone.state::<AppState>();
-        if state.generation.load(Ordering::SeqCst) != generation || *state.locked.lock().unwrap() {
+        if !state.route_gate.is_current(generation) || *state.locked.lock().unwrap() {
             return;
         }
         let current_pref = {
@@ -6543,9 +6833,8 @@ fn monitor_loop(app: AppHandle) {
                 health.reset();
                 reverify.reset();
             } else {
-                let generation = state.generation.load(Ordering::SeqCst);
-                let route_changed =
-                    |state: &AppState| state.generation.load(Ordering::SeqCst) != generation;
+                let generation = state.route_gate.current();
+                let route_changed = |state: &AppState| !state.route_gate.is_current(generation);
                 connected_ticks += 1;
                 // Five stable minutes earn a fresh reconnect budget.
                 if connected_ticks == 150 {
@@ -6568,7 +6857,7 @@ fn monitor_loop(app: AppHandle) {
                 if has_tunnel && process_exited {
                     let _ = health.observe_process_exited();
                     reverify.reset();
-                    handle_route_drop(&app, "The route engine stopped.");
+                    handle_route_drop(&app, "The route engine stopped.", generation);
                     continue;
                 }
                 if has_tunnel && health.observe_pong(pong_ready) == HealthAction::CrossCheck {
@@ -6595,6 +6884,7 @@ fn monitor_loop(app: AppHandle) {
                             handle_route_drop(
                                 &app,
                                 "The public IP is back on your real connection, so the route is no longer carrying traffic.",
+                                generation,
                             );
                             continue;
                         }
@@ -6605,6 +6895,7 @@ fn monitor_loop(app: AppHandle) {
                             handle_route_drop(
                                 &app,
                                 "The VPN tunnel stopped answering (no ICMP pong and no traffic through it).",
+                                generation,
                             );
                             continue;
                         }
@@ -6644,6 +6935,7 @@ fn monitor_loop(app: AppHandle) {
                             handle_route_drop(
                                 &app,
                                 "The public IP is back on your real connection, so the route is no longer carrying traffic.",
+                                generation,
                             );
                             continue;
                         }
@@ -6663,6 +6955,7 @@ fn monitor_loop(app: AppHandle) {
                                             handle_route_drop(
                                                 &app,
                                                 "The public IP is back on your real connection, so the route is no longer carrying traffic.",
+                                                generation,
                                             );
                                             continue;
                                         }
@@ -6708,6 +7001,7 @@ fn monitor_loop(app: AppHandle) {
                                     handle_route_drop(
                                         &app,
                                         "The route stopped answering (exit-IP checks keep failing and the tunnel looks dead).",
+                                        generation,
                                     );
                                     continue;
                                 }
@@ -6893,7 +7187,7 @@ pub fn run() {
                 direct_ip: Mutex::new(None),
                 message: Mutex::new(None),
                 route_lock: Arc::new(Mutex::new(())),
-                generation: AtomicU64::new(0),
+                route_gate: route::RouteGate::new(),
                 forwarder: forwarder.clone(),
                 modal_open: Mutex::new(false),
                 reconnect_attempts: Mutex::new(0),
@@ -7082,6 +7376,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
             set_route,
+            set_no_vpn_mode,
             retry_route,
             check_ip,
             add_account,

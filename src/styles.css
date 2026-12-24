@@ -416,6 +416,17 @@ html[data-theme="dark"] .ip-chip-failed { color: var(--danger); }
 }
 .switch[aria-checked="true"] { background: var(--success); }
 .switch[aria-checked="true"] .thumb { transform: translateX(16px); }
+/* No VPN/proxy mode sits at the top of the Accounts panel, always
+   visible. The label wraps inside the 200px column (narrow drawer
+   included) and the switch never shrinks or clips; "on" is amber,
+   not green — the real IP is exposed, that is a warning state. */
+.no-vpn-row {
+  flex: none; margin-top: 0; padding: 6px 0 8px;
+  border-top: none; border-bottom: 1px solid var(--hairline);
+}
+.no-vpn-row label { flex: 1 1 auto; overflow-wrap: anywhere; }
+.no-vpn-row label small { line-height: 1.35; }
+.no-vpn-switch[aria-checked="true"] { background: var(--warning); }
 .field-label { display: block; font-size: 0.6875rem; font-weight: 600; color: var(--ink-2); margin: 10px 0 4px; }
 select, input[type="text"], input[type="number"], input[type="password"] {
   width: 100%; height: 28px; padding: 0 8px;

@@ -139,6 +139,15 @@ pub struct State {
     pub profiles: Vec<VpnProfileMeta>,
     pub selected_profile_id: Option<String>,
     pub route: RoutePref,
+    /// Last non-direct route, remembered so turning "no VPN/proxy
+    /// mode" off (Accounts panel) restores exactly what was in use
+    /// before Direct — VPN, manual proxy, Xray or SSH — across
+    /// restarts. Absent in older state files/backups: the restore
+    /// then falls back to the VPN when a profile exists. Never a
+    /// secret: a manual entry carries host/port/username only, the
+    /// password stays in the vault like the live route's does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_non_direct_route: Option<RoutePref>,
     pub theme: String, // "auto" | "light" | "dark"
     /// Privacy isolation (timezone/language/geolocation/WebRTC).
     /// Absent in older state files: defaults apply.
@@ -270,6 +279,99 @@ pub const ACTIVITY_KINDS: &[&str] = &[
 ];
 
 impl State {
+    /// Record a desired route and keep the remembered previous
+    /// non-direct route current, whatever panel/command asked for
+    /// the change: picking a non-direct route remembers it, going
+    /// Direct remembers what was left, and re-applying Direct (or
+    /// a restart restoring it) keeps the memory intact. This is
+    /// the single transition every route request passes through,
+    /// so the Accounts-panel toggle always derives from the same
+    /// truth as the Internet route panel.
+    pub fn apply_route_preference(&mut self, pref: RoutePref) {
+        if !pref.is_direct() {
+            self.previous_non_direct_route = Some(pref.clone());
+        } else if !self.route.is_direct() {
+            self.previous_non_direct_route = Some(self.route.clone());
+        }
+        self.route = pref;
+    }
+
+    fn alt_kind(&self, profile_id: &str) -> Option<&str> {
+        self.alt_profiles
+            .iter()
+            .find(|profile| profile.id == profile_id)
+            .map(|profile| profile.kind.as_str())
+    }
+
+    /// Drop a remembered previous route that no longer points at
+    /// anything real (deleted profile, hand-edited state, backup
+    /// from another machine). The live route is deliberately not
+    /// touched: a missing profile there must fail closed, never
+    /// fall to Direct.
+    pub fn sanitize_previous_route(&mut self) {
+        self.previous_non_direct_route = crate::route::sanitized_previous_route(
+            self.previous_non_direct_route.as_ref(),
+            !self.profiles.is_empty(),
+            |id| self.alt_kind(id),
+        );
+    }
+
+    /// What turning "no VPN/proxy mode" off restores right now:
+    /// the remembered route, else the VPN when a profile exists,
+    /// else None (stay Direct, tell the user).
+    pub fn restorable_previous_route(&self) -> Option<RoutePref> {
+        crate::route::restorable_previous_route(
+            self.previous_non_direct_route.as_ref(),
+            !self.profiles.is_empty(),
+            |id| self.alt_kind(id),
+        )
+    }
+
+    /// Whether turning the mode off would restore a remembered
+    /// previous route specifically — as opposed to the VPN-profile
+    /// fallback in `restorable_previous_route`, which connects the
+    /// selected profile without restoring anything. The shell
+    /// words the two cases differently, so it needs them apart.
+    pub fn has_restorable_previous_route(&self) -> bool {
+        crate::route::sanitized_previous_route(
+            self.previous_non_direct_route.as_ref(),
+            !self.profiles.is_empty(),
+            |id| self.alt_kind(id),
+        )
+        .is_some()
+    }
+
+    /// Whether turning the mode off would fall back to connecting
+    /// the selected VPN profile because no previous route is
+    /// remembered (kept deliberately: it is what users expect
+    /// from the switch, as long as the copy says so).
+    pub fn no_vpn_off_falls_back_to_vpn(&self) -> bool {
+        !self.has_restorable_previous_route() && self.restorable_previous_route().is_some()
+    }
+
+    /// An alternative-route profile was deleted: a remembered
+    /// route pointing at it must not be restored later.
+    pub fn forget_deleted_alt_profile(&mut self, profile_id: &str) {
+        if self
+            .previous_non_direct_route
+            .as_ref()
+            .and_then(|route| route.alt_profile_id())
+            == Some(profile_id)
+        {
+            self.previous_non_direct_route = None;
+        }
+    }
+
+    /// The last VPN profile was deleted: a remembered VPN route
+    /// has nothing left to restore through.
+    pub fn forget_deleted_vpn_profiles(&mut self) {
+        if self.profiles.is_empty()
+            && matches!(self.previous_non_direct_route, Some(RoutePref::Vpn))
+        {
+            self.previous_non_direct_route = None;
+        }
+    }
+
     pub fn set_account_pinned(&mut self, account_id: &str, pinned: bool) -> Result<(), String> {
         let Some(account) = self.accounts.iter_mut().find(|a| a.id == account_id) else {
             return Err("That account no longer exists.".to_string());
@@ -383,6 +485,7 @@ impl Default for State {
             profiles: Vec::new(),
             selected_profile_id: None,
             route: RoutePref::Direct,
+            previous_non_direct_route: None,
             theme: "auto".to_string(),
             isolation: IsolationSettings::default(),
             zoom: 1.0,
@@ -1387,6 +1490,93 @@ mod tests {
         let back: State = serde_json::from_str(&text).unwrap();
         assert_eq!(back.accounts[0].name, "Work");
         assert_eq!(back.route, RoutePref::Vpn);
+    }
+
+    #[test]
+    fn previous_route_remembered_across_transitions_and_restart() {
+        // Fresh install: Direct, nothing remembered, nothing to
+        // restore (the toggle reflects Direct, it does not invent
+        // a VPN).
+        let mut state = State::default();
+        assert!(state.route.is_direct());
+        assert_eq!(state.restorable_previous_route(), None);
+
+        // Picking a manual proxy remembers it; going Direct keeps
+        // it; re-applying Direct (restart restore) keeps it too.
+        let manual = RoutePref::Manual {
+            proxy_type: "socks5".to_string(),
+            host: "proxy.example".to_string(),
+            port: 1080,
+            username: "user".to_string(),
+        };
+        state.apply_route_preference(manual.clone());
+        assert_eq!(state.previous_non_direct_route, Some(manual.clone()));
+        state.apply_route_preference(RoutePref::Direct);
+        assert!(state.route.is_direct());
+        assert_eq!(state.restorable_previous_route(), Some(manual.clone()));
+        state.apply_route_preference(RoutePref::Direct);
+        assert_eq!(state.restorable_previous_route(), Some(manual.clone()));
+
+        // Route changed elsewhere (route panel picks Xray, then
+        // Direct): the memory follows the newest non-direct route.
+        state.alt_profiles.push(AltProfileMeta {
+            id: "x1".into(),
+            name: "x".into(),
+            kind: "vless".into(),
+            host: "example.com".into(),
+            port: 443,
+            summary: String::new(),
+            config_hash: None,
+            username: None,
+            host_key_fingerprint: None,
+        });
+        let xray = RoutePref::Xray {
+            profile_id: "x1".to_string(),
+        };
+        state.apply_route_preference(xray.clone());
+        state.apply_route_preference(RoutePref::Direct);
+        assert_eq!(state.restorable_previous_route(), Some(xray));
+
+        // Restart persistence: the memory survives serialization.
+        let back: State = serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert!(back.route.is_direct());
+        assert_eq!(
+            back.restorable_previous_route(),
+            Some(RoutePref::Xray {
+                profile_id: "x1".to_string()
+            })
+        );
+
+        // Deleting the remembered alt profile forgets it; with no
+        // VPN profile either, nothing is restorable.
+        let mut state = back;
+        state.alt_profiles.clear();
+        state.forget_deleted_alt_profile("x1");
+        assert_eq!(state.previous_non_direct_route, None);
+        assert_eq!(state.restorable_previous_route(), None);
+
+        // Old state files have no memory field: Direct + an
+        // existing VPN profile restores the VPN.
+        let mut old: State = serde_json::from_str(
+            r#"{"route":{"kind":"direct"},"profiles":[{"id":"p1","name":"SG","provider":"proton","endpointHost":"example.invalid","endpointPort":51820}]}"#,
+        )
+        .unwrap();
+        assert_eq!(old.previous_non_direct_route, None);
+        assert_eq!(old.restorable_previous_route(), Some(RoutePref::Vpn));
+        // Deleting the last VPN profile forgets a remembered VPN.
+        old.apply_route_preference(RoutePref::Vpn);
+        old.apply_route_preference(RoutePref::Direct);
+        old.profiles.clear();
+        old.forget_deleted_vpn_profiles();
+        assert_eq!(old.previous_non_direct_route, None);
+        assert_eq!(old.restorable_previous_route(), None);
+        // A dangling remembered route in a loaded file sanitizes
+        // away instead of being restored.
+        old.previous_non_direct_route = Some(RoutePref::Ssh {
+            profile_id: "gone".to_string(),
+        });
+        old.sanitize_previous_route();
+        assert_eq!(old.previous_non_direct_route, None);
     }
 
     fn account(id: &str) -> Account {

@@ -218,10 +218,10 @@ class UiLanguageTest {
 
     @Test
     fun `tour memuat project room-supabase dan sisa token`() {
-        // 9 langkah first-run, 8 langkah yang-baru; sorotan
+        // 9 langkah first-run, 9 langkah yang-baru; sorotan
         // tiap langkah menunjuk layar yang disebut teksnya.
         assertEquals(9, TOUR_STEP_COUNT)
-        assertEquals(8, WHATS_NEW_STEP_COUNT)
+        assertEquals(9, WHATS_NEW_STEP_COUNT)
         assertEquals(
             listOf(
                 TourTarget.CHAT_ROUTE,
@@ -239,6 +239,8 @@ class UiLanguageTest {
         assertEquals(
             listOf(
                 TourTarget.CHAT_ROUTE,
+                // Mode tanpa VPN/proxy: baris ringkas di Chat.
+                TourTarget.CHAT_NO_VPN,
                 TourTarget.PROJECTS,
                 TourTarget.DECISION_CHIPS,
                 TourTarget.ACCOUNTS_LIST,
@@ -258,9 +260,11 @@ class UiLanguageTest {
         assertEquals(
             TourTarget.ACCOUNTS_LIST, whatsNewTourTarget(99)
         )
-        // Pengguna yang sudah melihat tour 0.4.0 melihat
-        // langkah baru 0.4.1 sekali lagi.
+        // Pengguna yang sudah melihat tour 0.4.0/0.4.1
+        // melihat langkah baru (mode tanpa VPN/proxy)
+        // sekali lagi.
         assertTrue(shouldShowWhatsNew(true, false, "0.4.0"))
+        assertTrue(shouldShowWhatsNew(true, false, "0.4.1"))
     }
 
     @Test

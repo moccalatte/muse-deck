@@ -346,6 +346,37 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     en: "One click. Every account's IP changes.",
     id: "Sekali klik. IP semua akun berubah.",
   },
+  noVpnTitle: { en: "No VPN/proxy mode", id: "Mode tanpa VPN/proxy" },
+  noVpnSub: {
+    en: "Use your real connection. Muse opens right away.",
+    id: "Pakai koneksi aslimu. Muse langsung bisa dibuka.",
+  },
+  noVpnSubOn: {
+    en: "On: your real IP is visible. Turn off to restore your previous route.",
+    id: "Nyala: IP aslimu terlihat. Matikan untuk memulihkan jalur sebelumnya.",
+  },
+  noVpnSubOnVpnFallback: {
+    en: "On: your real IP is visible. Turn off to connect your selected VPN profile.",
+    id: "Nyala: IP aslimu terlihat. Matikan untuk menghubungkan profil VPN terpilihmu.",
+  },
+  noVpnSubOnNoRestore: {
+    en: "On: your real IP is visible to Muse and sites. Pick a route in the Internet route panel to turn this off.",
+    id: "Nyala: IP aslimu terlihat oleh Muse dan website. Pilih jalur di panel Jalur internet untuk mematikannya.",
+  },
+  noVpnSwitchLabel: {
+    en: "Turn no VPN/proxy mode on or off",
+    id: "Nyalakan atau matikan mode tanpa VPN/proxy",
+  },
+  noVpnConfirmTitle: { en: "Use your real connection?", id: "Pakai koneksi aslimu?" },
+  noVpnConfirmBody: {
+    en: "No VPN/proxy mode opens Muse right away on your real connection, with no paused fail-closed page. Your real IP address will be visible to Muse and to sites your accounts visit. Timezone and language isolation still follow your Privacy isolation settings. Turn the mode off any time to restore your previous VPN/proxy route, or to connect your selected VPN profile if none is remembered.",
+    id: "Mode tanpa VPN/proxy langsung membuka Muse lewat koneksi aslimu, tanpa halaman jeda fail-closed. Alamat IP aslimu akan terlihat oleh Muse dan website yang dibuka akun-akunmu. Isolasi zona waktu dan bahasa tetap mengikuti pengaturan Isolasi privasi-mu. Matikan mode ini kapan saja untuk memulihkan jalur VPN/proxy sebelumnya, atau menghubungkan profil VPN terpilihmu bila tidak ada yang diingat.",
+  },
+  noVpnConfirmOk: { en: "Turn on no-VPN mode", id: "Nyalakan mode tanpa VPN" },
+  noVpnNothingToRestore: {
+    en: "No previous VPN/proxy route to restore. Pick one in the Internet route panel first.",
+    id: "Tidak ada jalur VPN/proxy sebelumnya untuk dipulihkan. Pilih dulu di panel Jalur internet.",
+  },
   vpnProfile: { en: "VPN location / profile", id: "Lokasi / profil VPN" },
   importConf: { en: "Import .conf", id: "Impor .conf" },
   howToConf: { en: "How to get a .conf", id: "Cara dapat .conf" },
@@ -796,6 +827,11 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   tourImportBody: {
     en: "Download a WireGuard .conf file from your VPN provider (Windscribe, Proton free, Surfshark and more — tap “How to get a .conf” for steps), then import it here. It is stored encrypted on this device only.",
     id: "Unduh file WireGuard .conf dari provider VPN-mu (Windscribe, Proton gratis, Surfshark, dan lainnya — ketuk “Cara dapat .conf” untuk langkahnya), lalu impor di sini. File disimpan terenkripsi hanya di perangkat ini.",
+  },
+  tourNoVpnTitle: { en: "No VPN/proxy mode", id: "Mode tanpa VPN/proxy" },
+  tourNoVpnBody: {
+    en: "This switch in the Accounts panel opens Muse right away on your real connection — no VPN, no proxy, no paused page. This switch asks first, because your real IP becomes visible to Muse and sites. Turn it off to restore your previous VPN/proxy route, or connect your selected VPN profile if none is remembered.",
+    id: "Saklar di panel Akun ini langsung membuka Muse lewat koneksi aslimu — tanpa VPN, tanpa proxy, tanpa halaman jeda. Saklar ini bertanya dulu, karena IP aslimu jadi terlihat oleh Muse dan website. Matikan untuk memulihkan jalur VPN/proxy sebelumnya, atau menghubungkan profil VPN terpilihmu bila tidak ada yang diingat.",
   },
   tourVpnTitle: { en: "One-click VPN", id: "VPN sekali klik" },
   tourVpnBody: {
@@ -1250,6 +1286,11 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   whatsNewSmartBody: {
     en: "Tired of babysitting approval cards? Open an account's sheet, turn on Auto-approve, then Smart mode: low-risk cards (open a site, download) approve themselves. Destructive and money cards always wait for you; sending, posting, and uploading still need your trust list. Off by default, every click logged — DWYOR, the risk is yours.",
     id: "Pegal mantengin kartu persetujuan? Buka sheet akun, nyalakan Auto-approve, lalu Mode smart: kartu risiko rendah (buka situs, unduh) approve sendiri. Kartu destruktif dan uang selalu menunggumu; kirim, posting, dan unggah tetap butuh daftar percayamu. Mati secara bawaan, setiap klik tercatat — DWYOR, risikonya tanggung sendiri.",
+  },
+  whatsNewNoVpnTitle: { en: "No VPN/proxy mode, up front", id: "Mode tanpa VPN/proxy, di depan" },
+  whatsNewNoVpnBody: {
+    en: "The Accounts panel now has a No VPN/proxy mode switch: Muse opens right away on your real connection, no paused fail-closed page. The switch warns first — your real IP is visible to Muse and sites — and turning it off restores your previous VPN/proxy route, or connects your selected VPN profile if none is remembered, even after a restart.",
+    id: "Panel Akun sekarang punya saklar Mode tanpa VPN/proxy: Muse langsung terbuka lewat koneksi aslimu, tanpa halaman jeda fail-closed. Saklar ini memberi peringatan dulu — IP aslimu terlihat oleh Muse dan website — dan mematikannya memulihkan jalur VPN/proxy sebelumnya, atau menghubungkan profil VPN terpilihmu bila tidak ada yang diingat, bahkan setelah restart.",
   },
   whatsNewPrivacyTitle: { en: "Privacy, tightened", id: "Privasi diperketat" },
   whatsNewPrivacyBody: {

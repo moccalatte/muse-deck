@@ -437,6 +437,18 @@ class MainActivity : AppCompatActivity() {
     // butuh list recycle + cari/filter + grup PIN/A-Z.
     private var hubAdapter: HubAdapter? = null
     private var hubListView: ListView? = null
+    // "No VPN/proxy mode" toggles: a card pinned at the top of
+    // the Accounts screen plus a compact row under the route
+    // chip on the main Chat tab. Both positions are derived
+    // from vpnState (see DirectMode.kt), never stored
+    // separately, and both run the same confirm/restore flow.
+    private var noVpnSwitch: SwitchCompat? = null
+    private var noVpnDesc: TextView? = null
+    private var chatNoVpnRow: LinearLayout? = null
+    private var chatNoVpnSwitch: SwitchCompat? = null
+    // One confirm dialog at a time: rapid taps must not stack
+    // dialogs or go direct twice.
+    private var noVpnConfirmShowing: Boolean = false
     private var hubChipsRow: LinearLayout? = null
     private var hubTitleText: TextView? = null
     private var hubEmptyText: TextView? = null
@@ -566,49 +578,73 @@ class MainActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val profile = pendingConnectProfile
             pendingConnectProfile = null
-            if (result.resultCode == RESULT_OK && profile != null) {
-                connectVpn(profile)
-            } else if (result.resultCode == RESULT_OK &&
-                store.vpnDesiredOn
-            ) {
-                // Proses mati selagi dialog izin tampil: profil yang
-                // menunggu hilang dari memori, tapi izin DIBERIKAN dan
-                // keinginan VPN tercatat. Jangan jatuh ke direct
-                // (fail-open) — sambungkan profil terpilih lagi.
-                val selected = profiles.firstOrNull {
-                    it.id == store.selectedProfileId
-                } ?: profiles.firstOrNull()
-                if (selected != null) {
-                    store.selectedProfileId = selected.id
-                    connectVpn(selected)
-                } else {
-                    dispatch(VpnEvent.ConnectStart("", "", lastDirectIp))
-                    dispatch(
-                        VpnEvent.ConnectFail(
-                            s(
-                                "Profil VPN terpilih tidak ditemukan. " +
-                                    "Trafik diblokir supaya IP asli " +
-                                    "tidak bocor. Impor profil .conf, " +
-                                    "atau matikan VPN.",
-                                "The selected VPN profile was not " +
-                                    "found. Traffic is blocked so your " +
-                                    "real IP does not leak. Import a " +
-                                    ".conf profile, or turn the VPN off."
+            // The result is judged against the CURRENT desire
+            // and status, not the moment the dialog launched:
+            // an explicit Direct choice made while consent was
+            // pending (toggle/Privacy switch/overlay, which
+            // clear the pending profile) wins over a late
+            // grant, and a late denial changes nothing either.
+            when (vpnConsentOutcome(
+                consentGranted = result.resultCode == RESULT_OK,
+                hasPendingProfile = profile != null,
+                vpnDesiredOn = store.vpnDesiredOn,
+                status = vpnState.status
+            )) {
+                VpnConsentOutcome.IGNORE_STALE -> Unit
+                VpnConsentOutcome.CONNECT_PENDING ->
+                    connectVpn(profile!!)
+                VpnConsentOutcome.RECOVER_SELECTED -> {
+                    // Proses mati selagi dialog izin tampil:
+                    // profil yang menunggu hilang dari memori,
+                    // tapi izin DIBERIKAN dan keinginan VPN
+                    // tercatat. Jangan jatuh ke direct
+                    // (fail-open) — sambungkan profil terpilih
+                    // lagi.
+                    val selected = profiles.firstOrNull {
+                        it.id == store.selectedProfileId
+                    } ?: profiles.firstOrNull()
+                    if (selected != null) {
+                        store.selectedProfileId = selected.id
+                        connectVpn(selected)
+                    } else {
+                        dispatch(
+                            VpnEvent.ConnectStart("", "", lastDirectIp)
+                        )
+                        dispatch(
+                            VpnEvent.ConnectFail(
+                                s(
+                                    "Profil VPN terpilih tidak " +
+                                        "ditemukan. Trafik diblokir " +
+                                        "supaya IP asli tidak " +
+                                        "bocor. Impor profil .conf, " +
+                                        "atau matikan VPN.",
+                                    "The selected VPN profile was " +
+                                        "not found. Traffic is " +
+                                        "blocked so your real IP " +
+                                        "does not leak. Import a " +
+                                        ".conf profile, or turn " +
+                                        "the VPN off."
+                                )
                             )
                         )
+                        renderState()
+                    }
+                }
+                VpnConsentOutcome.GO_DIRECT -> {
+                    // Consent denied goes through the same
+                    // GoDirect path as every other direct
+                    // transition, so the previous profile is
+                    // remembered for restore and the no-VPN
+                    // toggles derive ON.
+                    onToggleOff()
+                    toast(
+                        s(
+                            "Izin VPN tidak diberikan. VPN tetap mati.",
+                            "VPN permission was not granted. " +
+                                "The VPN stays off."
+                        )
                     )
-                    renderState()
                 }
-            } else {
-                store.vpnDesiredOn = false
-                dispatch(VpnEvent.GoDirect(lastDirectIp))
-                vpnIo.execute {
-                    intentionalStopAtMs = System.currentTimeMillis()
-                    tunnelManager.stop()
-                }
-                toast(s("Izin VPN tidak diberikan. VPN tetap mati.",
-                    "VPN permission was not granted. The VPN stays off."))
-                renderState()
             }
         }
 
@@ -1348,15 +1384,18 @@ class MainActivity : AppCompatActivity() {
         })
 
         // Startup menghormati keadaan terakhir (fail-closed).
+        // No-VPN mode ON persists as "VPN not desired", so
+        // startup loads direct and never auto-connects; mode OFF
+        // reconnects the selected profile or stays blocked.
         val selected = profiles.firstOrNull { it.id == store.selectedProfileId }
         val activeSleeping =
             accounts.firstOrNull { it.id == activeAccountId }?.sleeping == true
-        when {
-            store.vpnDesiredOn && selected != null -> {
+        when (startupRoute(store.vpnDesiredOn, selected != null)) {
+            StartupRoute.CONNECT_SELECTED -> {
                 showAccount(activeAccountId!!, loadHome = false)
-                requestConnect(selected)
+                requestConnect(selected!!)
             }
-            store.vpnDesiredOn -> {
+            StartupRoute.FAIL_CLOSED_NO_PROFILE -> {
                 // VPN diinginkan tapi profil terpilih hilang/terhapus:
                 // tetap fail-closed, jangan diam-diam direct.
                 showAccount(activeAccountId!!, loadHome = false)
@@ -1375,12 +1414,11 @@ class MainActivity : AppCompatActivity() {
                     )
                 )
             }
-            activeSleeping -> {
-                showAccount(activeAccountId!!, loadHome = false)
-                refreshDirectIp()
-            }
-            else -> {
-                showAccount(activeAccountId!!, loadHome = true)
+            StartupRoute.DIRECT -> {
+                showAccount(
+                    activeAccountId!!,
+                    loadHome = !activeSleeping
+                )
                 refreshDirectIp()
             }
         }
@@ -1905,7 +1943,10 @@ class MainActivity : AppCompatActivity() {
             navIcons[itemTab]?.alpha = if (selected) 1f else 0.65f
         }
         when (tab) {
-            DeckTab.CHAT -> updateRouteChip()
+            DeckTab.CHAT -> {
+                updateRouteChip()
+                syncNoVpnToggle()
+            }
             DeckTab.ACCOUNTS -> refreshHub()
             DeckTab.PROJECTS -> refreshProjects()
             DeckTab.FILES -> refreshFiles()
@@ -2313,6 +2354,54 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { showTab(DeckTab.PRIVACY) }
         }
         content.addView(routeChip)
+        // Compact no-VPN/proxy toggle on the main Chat tab,
+        // right under the route chip: the same derived switch
+        // and confirm/restore flow as the Accounts card, so
+        // going direct (or back) never needs a tab hunt. The
+        // label takes the remaining width and wraps fully at
+        // large font scales; the switch keeps its own size
+        // and a >=48dp touch target, so nothing clips or
+        // squeezes the switch off-screen.
+        chatNoVpnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg(card, 14, hairline)
+            setPadding(dp(12), dp(2), dp(8), dp(2))
+            minimumHeight = dp(48)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(12), 0, dp(12), dp(6)) }
+        }
+        chatNoVpnRow?.addView(
+            label(
+                s(
+                    "Mode tanpa VPN/proxy",
+                    "No VPN/proxy mode"
+                ),
+                14f, bold = true
+            ).apply {
+                isSingleLine = false
+                ellipsize = null
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                )
+            }
+        )
+        chatNoVpnSwitch = SwitchCompat(this).apply {
+            minHeight = dp(48)
+            minWidth = dp(56)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnCheckedChangeListener { _, checked ->
+                onNoVpnToggleChanged(checked)
+            }
+        }
+        chatNoVpnRow?.addView(chatNoVpnSwitch)
+        content.addView(chatNoVpnRow)
+        syncNoVpnToggle()
         // Banner pelacakan side chat baru, di atas halaman:
         // kelihatan selagi pengguna mengetik pesan pertama.
         content.addView(buildTrackingBanner())
@@ -2724,10 +2813,15 @@ class MainActivity : AppCompatActivity() {
             ).apply { setPadding(dp(4), dp(10), dp(4), 0) }
         )
 
-        // Fail-closed: selalu nyala dan TIDAK bisa dimatikan.
-        // Toggle-nya dikunci supaya tidak ada jalan diam-diam
-        // membocorkan IP asli saat VPN diinginkan tapi belum
-        // terbukti tersambung.
+        // Fail-closed: selalu nyala dan TIDAK bisa dimatikan
+        // selama VPN diinginkan. Toggle-nya dikunci supaya tidak
+        // ada jalan diam-diam membocorkan IP asli; direct hanya
+        // sesudah pilihan eksplisit pengguna — mode tanpa
+        // VPN/proxy di Chat/Akun (sesudah peringatan), switch
+        // VPN di Privasi ini, tombol Matikan VPN di overlay
+        // terblokir, atau izin VPN yang tidak diberikan.
+        // Copy di bawah menyebut semua jalur itu apa adanya;
+        // jangan klaim direct hanya lewat satu toggle.
         content.addView(sectionTitle("Fail-closed"))
         val failClosedSwitch = SwitchCompat(this).apply {
             setText(s(
@@ -2742,14 +2836,28 @@ class MainActivity : AppCompatActivity() {
             isChecked = true
             isEnabled = false
             contentDescription = s(
-                "Fail-closed selalu nyala dan tidak bisa " +
-                    "dimatikan: selama VPN diinginkan tapi IP " +
-                    "belum terbukti berganti, halaman akun " +
-                    "diblokir supaya IP asli tidak bocor.",
-                "Fail-closed is always on and cannot be turned " +
-                    "off: while the VPN is wanted but the IP " +
-                    "change is not proven, account pages stay " +
-                    "blocked so your real IP cannot leak."
+                "Fail-closed selalu nyala selama VPN diinginkan " +
+                    "dan tidak bisa dimatikan: selama IP belum " +
+                    "terbukti berganti, halaman akun diblokir " +
+                    "supaya IP asli tidak bocor. Koneksi " +
+                    "langsung hanya sesudah pilihan " +
+                    "eksplisitmu sendiri: mode tanpa " +
+                    "VPN/proxy di tab Chat/Akun (sesudah " +
+                    "peringatan), mematikan switch VPN di " +
+                    "Privasi ini, tombol Matikan VPN di " +
+                    "layar terblokir, atau tidak memberi " +
+                    "izin VPN.",
+                "Fail-closed is always on while the VPN is " +
+                    "wanted and cannot be turned off: until " +
+                    "the IP change is proven, account pages " +
+                    "stay blocked so your real IP cannot " +
+                    "leak. A direct connection happens only " +
+                    "after your own explicit choice: no " +
+                    "VPN/proxy mode in the Chat/Accounts tab " +
+                    "(after a warning), turning off the VPN " +
+                    "switch here in Privacy, the Turn VPN " +
+                    "off button on the blocked screen, or " +
+                    "not granting VPN permission."
             )
         }
         content.addView(failClosedSwitch)
@@ -2758,11 +2866,25 @@ class MainActivity : AppCompatActivity() {
                 s(
                     "Selama VPN menyambung/gagal, halaman akun " +
                         "diblokir — tidak pernah diam-diam jatuh " +
-                        "ke IP asli. Ini tidak bisa dimatikan.",
+                        "ke IP asli. Ini tidak bisa dimatikan. " +
+                        "Koneksi langsung hanya sesudah " +
+                        "pilihan eksplisitmu sendiri: mode " +
+                        "tanpa VPN/proxy di tab Chat/Akun " +
+                        "(sesudah peringatan), mematikan " +
+                        "switch VPN di Privasi ini, tombol " +
+                        "Matikan VPN di layar terblokir, atau " +
+                        "tidak memberi izin VPN.",
                     "While the VPN is connecting or has failed, " +
                         "account pages stay blocked — never a " +
                         "silent fallback to your real IP. This " +
-                        "cannot be turned off."
+                        "cannot be turned off. A direct " +
+                        "connection happens only after your " +
+                        "own explicit choice: no VPN/proxy " +
+                        "mode in the Chat/Accounts tab (after " +
+                        "a warning), turning off the VPN " +
+                        "switch here in Privacy, the Turn VPN " +
+                        "off button on the blocked screen, or " +
+                        "not granting VPN permission."
                 ),
                 13f, color = inkSecondary
             ).apply { setPadding(dp(4), dp(4), dp(4), 0) }
@@ -10500,6 +10622,47 @@ class MainActivity : AppCompatActivity() {
         }
         titleRow.addView(hubSortButton)
         content.addView(titleRow)
+        // No-VPN/proxy mode card, pinned at the top of
+        // Accounts (outside the scrolling list, always
+        // visible on this tab; a compact twin lives on the
+        // main Chat tab). Text wraps fully at large font
+        // scales instead of clipping.
+        val noVpnCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(card, 14, hairline)
+            setPadding(dp(12), dp(6), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        noVpnSwitch = SwitchCompat(this).apply {
+            text = s(
+                "Mode tanpa VPN/proxy",
+                "No VPN/proxy mode"
+            )
+            textSize = 16f
+            setTextColor(ink)
+            setTypeface(typeface, Typeface.BOLD)
+            minHeight = dp(52)
+            isSingleLine = false
+            ellipsize = null
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnCheckedChangeListener { _, checked ->
+                onNoVpnToggleChanged(checked)
+            }
+        }
+        noVpnCard.addView(noVpnSwitch)
+        noVpnDesc = label("", 13f, color = inkSecondary).apply {
+            isSingleLine = false
+            ellipsize = null
+        }
+        noVpnCard.addView(noVpnDesc)
+        content.addView(noVpnCard)
+        syncNoVpnToggle()
         multiProfileNote = label(
             s(
                 "WebView di HP ini tidak mendukung profil " +
@@ -10728,6 +10891,7 @@ class MainActivity : AppCompatActivity() {
     /** Segarkan isi layar Akun tanpa membangun ulang (scroll awet). */
     private fun refreshHub() {
         if (hubAdapter == null) return
+        syncNoVpnToggle()
         val all = hubAccounts()
         val summary = hubSummary(all)
         val visible = visibleHubAccounts()
@@ -15630,6 +15794,32 @@ class MainActivity : AppCompatActivity() {
             )
         ),
         TourStep(
+            s(
+                "Yang baru: mode tanpa VPN/proxy",
+                "What's new: no VPN/proxy mode"
+            ),
+            s(
+                "Baris ringkas yang dilingkari biru di bawah " +
+                    "chip rute ini (kartu kembarnya ada di " +
+                    "tab Akun): nyalakan untuk memakai Muse " +
+                    "langsung dengan koneksi biasa, tanpa " +
+                    "VPN/proxy — sesudah peringatan, karena " +
+                    "IP aslimu jadi terlihat. Matikan lagi " +
+                    "untuk menyambungkan profil VPN " +
+                    "sebelumnya. Selama VPN diinginkan, " +
+                    "fail-closed tetap selalu nyala.",
+                "The compact row circled in blue under the " +
+                    "route chip (its twin card is in the " +
+                    "Accounts tab): turn it on to use Muse " +
+                    "right away on your plain connection, " +
+                    "without VPN/proxy — after a warning, " +
+                    "because your real IP becomes visible. " +
+                    "Turn it off to reconnect your previous " +
+                    "VPN profile. While the VPN is wanted, " +
+                    "fail-closed stays always on."
+            )
+        ),
+        TourStep(
             s("Tab Project", "The Projects tab"),
             s(
                 "Tab Project ini mengelompokkan side chat " +
@@ -15810,7 +16000,13 @@ class MainActivity : AppCompatActivity() {
                 "Selamat datang! Halaman Muse besar di tengah. " +
                     "Chip rute yang dilingkari biru selalu " +
                     "kelihatan di atas chat: timezone, bahasa " +
-                    "halaman, dan bukti IP. Di bawah ada 6 tab: " +
+                    "halaman, dan bukti IP. Tepat di bawahnya " +
+                    "ada switch mode tanpa VPN/proxy: " +
+                    "nyalakan (sesudah peringatan) untuk " +
+                    "koneksi langsung dengan IP asli " +
+                    "terlihat, matikan untuk menyambungkan " +
+                    "lagi profil VPN sebelumnya. Di bawah " +
+                    "ada 6 tab: " +
                     "Chat, Akun, Project, File, Privasi, " +
                     "Setelan. Lonceng " +
                     "🔔 di kanan atas menghitung akun yang " +
@@ -15818,7 +16014,12 @@ class MainActivity : AppCompatActivity() {
                 "Welcome! The Muse page is big in the middle. " +
                     "The blue-circled route chip is always " +
                     "visible above the chat: timezone, page " +
-                    "language, and IP proof. Below are 6 tabs: " +
+                    "language, and IP proof. Right under it " +
+                    "is the no VPN/proxy mode switch: turn " +
+                    "it on (after a warning) for a direct " +
+                    "connection with your real IP visible, " +
+                    "off to reconnect your previous VPN " +
+                    "profile. Below are 6 tabs: " +
                     "Chat, Accounts, Projects, Files, Privacy, " +
                     "Settings. " +
                     "The 🔔 bell at the top right counts " +
@@ -16205,6 +16406,10 @@ class MainActivity : AppCompatActivity() {
             TourTarget.CHAT_ROUTE -> {
                 showTab(DeckTab.CHAT)
                 routeChip?.let { highlightTourTarget(it) }
+            }
+            TourTarget.CHAT_NO_VPN -> {
+                showTab(DeckTab.CHAT)
+                chatNoVpnRow?.let { highlightTourTarget(it) }
             }
             TourTarget.ACCOUNTS_LIST -> {
                 openHub(HubFilter.ALL)
@@ -18876,9 +19081,14 @@ class MainActivity : AppCompatActivity() {
                     when (action) {
                         0 -> {
                             store.selectedProfileId = profile.id
+                            // Explicitly picking a profile while
+                            // direct makes it the restore target
+                            // for turning no-VPN mode off.
+                            store.lastVpnProfileId = profile.id
                             updateManageProfilesLabel()
                             if (vpnState.vpnDesired) requestConnect(profile)
                             else refreshIsolation(reload = true)
+                            syncNoVpnToggle()
                         }
                         1 -> nameInputDialog(s("Ganti nama profil", "Rename profile"), profile.name, s("Simpan", "Save")) { name ->
                             store.renameProfile(profile.id, name)
@@ -18913,9 +19123,13 @@ class MainActivity : AppCompatActivity() {
                 )
             )
             .setPositiveButton(s("Hapus", "Delete")) { _, _ ->
+                // Store.deleteProfile also clears the selected
+                // and remembered ids when they pointed here, so
+                // a later toggle-off cannot resurrect it.
                 store.deleteProfile(profile.id)
                 profiles = store.loadProfiles()
                 updateManageProfilesLabel()
+                syncNoVpnToggle()
                 refreshIsolation(reload = true)
                         toast(s("Profil dihapus.", "Profile deleted."))
             }
@@ -18974,6 +19188,12 @@ class MainActivity : AppCompatActivity() {
                                         wasBlockedNoProfile
                                     ) {
                                         store.selectedProfileId = profile.id
+                                        // Freshly imported while
+                                        // direct: turning no-VPN
+                                        // mode off restores this
+                                        // profile.
+                                        store.lastVpnProfileId =
+                                            profile.id
                                     }
                                     updateManageProfilesLabel()
                                     refreshIsolation(reload = true)
@@ -19058,6 +19278,231 @@ class MainActivity : AppCompatActivity() {
         vpnState = transition(vpnState, event)
     }
 
+    /**
+     * Remember the profile in use/desired (or the selected one)
+     * as the restore target for turning no-VPN mode off. Called
+     * on every path that goes direct and every path that starts
+     * a connection, so the remembered profile survives restart
+     * and process death. Nothing valid to remember keeps the
+     * previously remembered profile (see DirectMode.kt).
+     */
+    private fun rememberVpnProfile(currentProfileId: String?) {
+        val candidate = profileIdToRemember(
+            currentProfileId,
+            store.selectedProfileId,
+            profiles.map { it.id }
+        )
+        if (candidate != null) store.lastVpnProfileId = candidate
+    }
+
+    /**
+     * Shared tap handler for both no-VPN toggles (Chat row and
+     * Accounts card): one confirm flow for going direct, one
+     * restore flow for turning it off. Programmatic sync does
+     * not re-enter here because values that already match the
+     * derived state are ignored.
+     */
+    private fun onNoVpnToggleChanged(checked: Boolean) {
+        if (checked == noVpnToggleOn(vpnState.status)) return
+        if (checked) {
+            confirmNoVpnModeOn()
+        } else {
+            turnNoVpnModeOff()
+        }
+    }
+
+    /**
+     * Sync both no-VPN toggles (Chat row + Accounts card and
+     * its description) from the live VPN state. The toggles
+     * are derived: VPN changes made anywhere else (Privacy
+     * switch, overlay, tunnel drop, consent result) move
+     * both. Either view may not exist yet during a shell
+     * rebuild, so each is synced independently — an early
+     * return on one must never leave the other stale.
+     */
+    private fun syncNoVpnToggle() {
+        val on = noVpnToggleOn(vpnState.status)
+        val profileName = vpnState.profileName
+            ?: profiles.firstOrNull {
+                it.id == store.selectedProfileId
+            }?.name
+            ?: profiles.firstOrNull {
+                it.id == store.lastVpnProfileId
+            }?.name
+        val desc = if (on) {
+            s(
+                "Nyala: Muse memakai koneksi langsung, IP asli " +
+                    "terlihat. Isolasi halaman tetap mengikuti " +
+                    "pengaturan Privasi.",
+                "On: Muse uses a direct connection, your real " +
+                    "IP is visible. Page isolation still follows " +
+                    "the Privacy settings."
+            )
+        } else if (profileName != null) {
+            s(
+                "Mati: VPN profil \"$profileName\" dipakai. " +
+                    "Nyalakan untuk koneksi langsung tanpa " +
+                    "VPN/proxy.",
+                "Off: the \"$profileName\" VPN profile is in " +
+                    "use. Turn on for a direct connection " +
+                    "without VPN/proxy."
+            )
+        } else {
+            s(
+                "Mati: VPN diinginkan tapi profilnya tidak " +
+                    "ditemukan, trafik ditahan (fail-closed). " +
+                    "Nyalakan untuk koneksi langsung.",
+                "Off: the VPN is wanted but its profile was " +
+                    "not found, traffic is held (fail-closed). " +
+                    "Turn on for a direct connection."
+            )
+        }
+        noVpnDesc?.text = desc
+        val description = s(
+            "Mode tanpa VPN/proxy. $desc",
+            "No VPN/proxy mode. $desc"
+        )
+        for (toggle in listOf(noVpnSwitch, chatNoVpnSwitch)) {
+            if (toggle == null) continue
+            if (toggle.isChecked != on) toggle.isChecked = on
+            toggle.contentDescription = description
+        }
+    }
+
+    /**
+     * Toggle ON was tapped: warn honestly first, change nothing
+     * until the user confirms. The switch snaps back to the
+     * derived position immediately, so cancelling (button, back,
+     * tap outside, process death in the dialog) is visibly and
+     * actually "no change".
+     */
+    private fun confirmNoVpnModeOn() {
+        syncNoVpnToggle()
+        if (noVpnToggleOn(vpnState.status)) return
+        if (noVpnConfirmShowing) return
+        noVpnConfirmShowing = true
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(
+                s(
+                    "Nyalakan mode tanpa VPN/proxy?",
+                    "Turn on no VPN/proxy mode?"
+                )
+            )
+            .setMessage(
+                s(
+                    "Muse tetap bisa dipakai dengan koneksi " +
+                        "langsung, tanpa VPN/proxy. IP asli HP " +
+                        "ini akan terlihat oleh Muse dan " +
+                        "website lain, dan halaman tidak lagi " +
+                        "ditahan fail-closed.\n\n" +
+                        "Isolasi halaman (timezone, bahasa, " +
+                        "lokasi, WebRTC) tetap mengikuti " +
+                        "pengaturan Privasi — bukan otomatis " +
+                        "nilai asli HP, kecuali kamu memilih " +
+                        "System di Privasi.\n\n" +
+                        "Profil VPN sebelumnya diingat: " +
+                        "mematikan mode ini menyambungkan lagi " +
+                        "profil itu.",
+                    "Muse stays usable on a direct connection, " +
+                        "without VPN/proxy. This phone's real " +
+                        "IP will be visible to Muse and other " +
+                        "websites, and pages will no longer be " +
+                        "held fail-closed.\n\n" +
+                        "Page isolation (timezone, language, " +
+                        "location, WebRTC) still follows the " +
+                        "Privacy settings — not automatically " +
+                        "the phone's real values, unless you " +
+                        "chose System in Privacy.\n\n" +
+                        "Your previous VPN profile is " +
+                        "remembered: turning this mode off " +
+                        "reconnects that profile."
+                )
+            )
+            .setPositiveButton(
+                s(
+                    "Ya, pakai koneksi langsung",
+                    "Yes, use direct connection"
+                )
+            ) { _, _ ->
+                // State may have moved while the dialog was up
+                // (tunnel drop keeps the VPN desired; an
+                // already-direct state needs no second
+                // GoDirect and no reload storm).
+                if (!noVpnToggleOn(vpnState.status)) {
+                    onToggleOff()
+                    toast(
+                        s(
+                            "Mode tanpa VPN/proxy nyala — " +
+                                "koneksi langsung, IP asli " +
+                                "terlihat.",
+                            "No VPN/proxy mode on — direct " +
+                                "connection, real IP visible."
+                        )
+                    )
+                }
+                syncNoVpnToggle()
+            }
+            .setNegativeButton(s("Batal", "Cancel")) { _, _ ->
+                syncNoVpnToggle()
+            }
+            .setOnCancelListener { syncNoVpnToggle() }
+            .setOnDismissListener { noVpnConfirmShowing = false }
+            .show()
+        // Large font: the warning must scroll, never clip the
+        // confirm/cancel buttons off-screen.
+        dialog.findViewById<TextView>(android.R.id.message)
+            ?.apply {
+                isSingleLine = false
+                ellipsize = null
+            }
+    }
+
+    /**
+     * Toggle OFF was tapped: restore the previous VPN profile.
+     * With nothing to restore (never had one, or it was deleted
+     * while direct) the toggle stays ON and says why, instead
+     * of connecting some other profile the user never picked.
+     */
+    private fun turnNoVpnModeOff() {
+        val restoreId = restorableProfileId(
+            store.lastVpnProfileId,
+            store.selectedProfileId,
+            profiles.map { it.id }
+        )
+        val profile = profiles.firstOrNull { it.id == restoreId }
+        if (profile == null) {
+            syncNoVpnToggle()
+            toast(
+                s(
+                    "Tidak ada profil VPN sebelumnya untuk " +
+                        "dipulihkan, jadi mode tanpa VPN/proxy " +
+                        "tetap nyala. Impor atau pilih profil " +
+                        "di tab Privasi dulu.",
+                    "There is no previous VPN profile to " +
+                        "restore, so no VPN/proxy mode stays " +
+                        "on. Import or pick a profile in the " +
+                        "Privacy tab first."
+                )
+            )
+            return
+        }
+        store.selectedProfileId = profile.id
+        store.lastVpnProfileId = profile.id
+        toast(
+            s(
+                "Menyambungkan lagi profil VPN " +
+                    "\"${profile.name}\"…",
+                "Reconnecting the \"${profile.name}\" VPN " +
+                    "profile…"
+            )
+        )
+        // requestConnect records the desire before any consent
+        // dialog and blocks loading meanwhile (fail-closed);
+        // consent denied derives the toggle back ON.
+        requestConnect(profile)
+        syncNoVpnToggle()
+    }
+
     private fun onToggleOn() {
         val selected = profiles.firstOrNull { it.id == store.selectedProfileId }
             ?: profiles.firstOrNull()
@@ -19077,7 +19522,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onToggleOff() {
+        // Explicit Direct choice: a VPN consent result still
+        // in flight must not resurrect the VPN afterwards.
+        // Clearing the pending profile here, plus the
+        // desire/status check in the consent callback, makes
+        // that late result stale (see vpnConsentOutcome).
+        pendingConnectProfile = null
         vpnWasFailed = false
+        // Remember BEFORE going direct (synchronous commit), so
+        // process death right after this still restores the
+        // same profile when no-VPN mode is turned off.
+        rememberVpnProfile(vpnState.profileId)
         store.vpnDesiredOn = false
         val generation = vpnState.generation + 1
         dispatch(VpnEvent.GoDirect(lastDirectIp))
@@ -19116,6 +19571,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun requestConnect(profile: VpnProfile) {
+        // This profile becomes the one a later direct mode
+        // remembers and restores.
+        store.lastVpnProfileId = profile.id
         val consent = tunnelManager.prepareIntent()
         if (consent != null) {
             // Keinginan VPN dicatat sebelum dialog izin: aplikasi
@@ -19134,6 +19592,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun connectVpn(profile: VpnProfile) {
+        store.lastVpnProfileId = profile.id
         store.vpnDesiredOn = true
         dispatch(VpnEvent.ConnectStart(profile.id, profile.name, lastDirectIp))
         val generation = vpnState.generation
@@ -20988,6 +21447,9 @@ class MainActivity : AppCompatActivity() {
         ) {
             vpnSwitch.isChecked = state.vpnDesired
         }
+        // No-VPN toggle is derived from the same state, so VPN
+        // changes made anywhere else move it too.
+        syncNoVpnToggle()
         if (currentTab == DeckTab.PRIVACY) refreshPrivacy()
         // Kode negara rute pada baris Akun ikut segar saat
         // rute/isolasi berubah selagi layar Akun terbuka.

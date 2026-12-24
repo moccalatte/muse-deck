@@ -163,6 +163,11 @@ interface Snapshot {
   profiles: VpnProfileMeta[];
   selectedProfileId: string | null;
   route: RoutePref;
+  /** Turning no-VPN mode off restores a remembered previous route. */
+  canRestorePreviousRoute?: boolean;
+  /** Turning it off instead connects the selected VPN profile
+   *  (no previous route remembered) — worded differently. */
+  noVpnOffConnectsVpnProfile?: boolean;
   phase: "off" | "connecting" | "connected" | "failed";
   publicIp: string | null;
   directIp: string | null;
@@ -220,6 +225,16 @@ let connectingSince: number | null = null;
 let connectingTimer: number | undefined;
 let manualType = "socks5";
 let toastTimer: number | undefined;
+/** No-VPN toggle: one action at a time, and a rapid double-click
+ *  (or a label click that also fires the button) counts once.
+ *  The switch itself is never flipped optimistically — its state
+ *  is derived from the snapshot route in render(). */
+let noVpnBusy = false;
+/** Last toggle action actually taken, for same-direction
+ *  double-fire dedupe only: an intentional opposite flip right
+ *  after (e.g. escaping a connecting restored route) must never
+ *  be swallowed by the debounce window. */
+let lastNoVpnAction: { enabled: boolean; at: number } | null = null;
 
 // ------------------------------------------------- profile hub state
 // Ultra-compact account column (single density — there is no
@@ -1372,6 +1387,22 @@ function render(snap: Snapshot, force = false) {
   const vpnDesired = snap.route.kind === "vpn";
   vpnSwitch.setAttribute("aria-checked", String(vpnDesired && snap.phase !== "failed"));
 
+  // No VPN/proxy mode (Accounts panel): derived from the snapshot
+  // route alone, so a route changed in the Internet route panel,
+  // by hotkey, or by backup import flips this switch too. Direct
+  // on a fresh install therefore shows as on, honestly.
+  const noVpnOn = snap.route.kind === "direct";
+  const noVpnSwitch = $<HTMLButtonElement>("no-vpn-switch");
+  noVpnSwitch.setAttribute("aria-checked", String(noVpnOn));
+  noVpnSwitch.disabled = snap.locked || noVpnBusy;
+  $("no-vpn-sub").textContent = !noVpnOn
+    ? t("noVpnSub")
+    : snap.canRestorePreviousRoute
+      ? t("noVpnSubOn")
+      : snap.noVpnOffConnectsVpnProfile
+        ? t("noVpnSubOnVpnFallback")
+        : t("noVpnSubOnNoRestore");
+
   banner.classList.add("hidden");
   banner.classList.remove("fail");
   routeActions.classList.add("hidden");
@@ -1737,6 +1768,32 @@ async function setRoute(pref: RoutePref) {
     await invoke("set_route", { pref });
   } catch (error) {
     fail(error);
+  }
+}
+
+/** Flip no-VPN mode through the backend, which owns the previous
+ *  route memory. Turning it on via this switch is confirmed by
+ *  the caller first (the VPN switch, Use Direct, and the hotkey
+ *  remain separate explicit paths to Direct); turning it off
+ *  restores that route, connects the selected VPN profile when
+ *  none is remembered, or honestly reports that there is
+ *  nothing to restore and stays Direct. */
+async function setNoVpnMode(enabled: boolean) {
+  if (noVpnBusy) return;
+  noVpnBusy = true;
+  if (snapshot) render(snapshot);
+  try {
+    const result = await invoke<{ snapshot: Snapshot; nothingToRestore: boolean }>(
+      "set_no_vpn_mode",
+      { enabled },
+    );
+    render(result.snapshot);
+    if (result.nothingToRestore) toast(t("noVpnNothingToRestore"));
+  } catch (error) {
+    fail(error);
+  } finally {
+    noVpnBusy = false;
+    if (snapshot) render(snapshot);
   }
 }
 
@@ -4933,6 +4990,44 @@ function showTidyModal() {
 
 function wireEvents() {
   document
+    .querySelector<HTMLLabelElement>('label[for="no-vpn-switch"]')
+    ?.addEventListener("click", () => $("no-vpn-switch").click());
+  $<HTMLButtonElement>("no-vpn-switch").addEventListener("click", () => {
+    if (!snapshot || snapshot.locked || noVpnBusy || modalOpen) return;
+    const turningOn = snapshot.route.kind !== "direct";
+    // One physical double-click (or label + button both firing)
+    // in the same direction is one toggle. An intentional
+    // opposite flip a moment later — including escaping a
+    // connecting restored route — is never debounced away.
+    if (
+      lastNoVpnAction &&
+      lastNoVpnAction.enabled === turningOn &&
+      Date.now() - lastNoVpnAction.at < 400
+    ) {
+      return;
+    }
+    if (!turningOn) {
+      // Turning off restores the previous route (or connects
+      // the selected VPN profile); no warning needed for
+      // returning to the safer state.
+      lastNoVpnAction = { enabled: false, at: Date.now() };
+      void setNoVpnMode(false);
+      return;
+    }
+    // Turning on exposes the real IP: honest warning first, and
+    // Cancel (the modal's safe default focus) changes nothing —
+    // the switch was never flipped optimistically.
+    showModal({
+      title: t("noVpnConfirmTitle"),
+      bodyHtml: `<p>${t("noVpnConfirmBody")}</p>`,
+      okLabel: t("noVpnConfirmOk"),
+      onOk: async () => {
+        lastNoVpnAction = { enabled: true, at: Date.now() };
+        await setNoVpnMode(true);
+      },
+    });
+  });
+  document
     .querySelector<HTMLLabelElement>('label[for="vpn-switch"]')
     ?.addEventListener("click", () => $("vpn-switch").click());
   $<HTMLButtonElement>("vpn-switch").addEventListener("click", async () => {
@@ -5757,6 +5852,7 @@ const TOUR_STEPS: TourStep[] = [
   { target: null, titleKey: "tourWelcomeTitle", bodyKey: "tourWelcomeBody" },
   { target: "#rail", titleKey: "drawerStepTitle", bodyKey: "drawerStepBody", panel: "accounts" },
   { target: ".accounts", titleKey: "tourAccountsTitle", bodyKey: "tourAccountsBody", panel: "accounts" },
+  { target: "#no-vpn-row", titleKey: "tourNoVpnTitle", bodyKey: "tourNoVpnBody", panel: "accounts" },
   {
     target: ".account-usage",
     fallbackTarget: "#add-account",
@@ -5832,6 +5928,7 @@ const WHATS_NEW_STEPS: TourStep[] = [
   { target: null, titleKey: "whatsNewTitle", bodyKey: "whatsNewBody" },
   { target: "#rail", titleKey: "drawerStepTitle", bodyKey: "drawerStepBody", panel: "accounts" },
   { target: ".accounts", titleKey: "whatsNewHubTitle", bodyKey: "whatsNewHubBody", panel: "accounts" },
+  { target: "#no-vpn-row", titleKey: "whatsNewNoVpnTitle", bodyKey: "whatsNewNoVpnBody", panel: "accounts" },
   { target: "#decision-bell", titleKey: "whatsNewInboxTitle", bodyKey: "whatsNewInboxBody", panel: "accounts" },
   { target: "#decision-bell", titleKey: "whatsNewSmartTitle", bodyKey: "whatsNewSmartBody", panel: "accounts" },
   {

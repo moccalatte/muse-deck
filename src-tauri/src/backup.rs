@@ -247,6 +247,12 @@ pub fn validate_payload(payload: &mut BackupPayload) -> Result<(), String> {
         }
         return Err("That backup contains an unknown stored item. Nothing was changed.".into());
     }
+    // The remembered previous route (for turning no-VPN mode off)
+    // is soft state: a dangling or crafted entry is dropped, not
+    // restored and not a reason to reject the whole backup. A
+    // valid manual/Xray/SSH/VPN memory rides along so the toggle
+    // restores the same route on the importing machine.
+    state.sanitize_previous_route();
     // Soft settings: sanitize instead of trusting.
     state.isolation = state.isolation.clone().sanitized();
     if !state.zoom.is_finite() {
@@ -512,6 +518,65 @@ mod tests {
         assert_eq!(soft.state.selected_profile_id.as_deref(), Some("p1"));
         assert_eq!(soft.state.auto_lock_minutes, 0);
         assert!(matches!(soft.state.route, crate::route::RoutePref::Direct));
+    }
+
+    #[test]
+    fn previous_route_rides_backup_but_dangling_memory_drops() {
+        use crate::route::RoutePref;
+        // Direct now, manual proxy remembered: both ride along so
+        // turning no-VPN mode off after import restores the proxy.
+        let mut p = payload();
+        p.state.route = RoutePref::Direct;
+        p.state.previous_non_direct_route = Some(RoutePref::Manual {
+            proxy_type: "socks5".into(),
+            host: "proxy.example".into(),
+            port: 1080,
+            username: "user".into(),
+        });
+        let text = encrypt_backup(&p, "correct horse battery").unwrap();
+        let mut back = decrypt_backup(&text, "correct horse battery").unwrap();
+        validate_payload(&mut back).unwrap();
+        assert!(matches!(
+            back.state.previous_non_direct_route,
+            Some(RoutePref::Manual { .. })
+        ));
+        assert!(matches!(
+            back.state.restorable_previous_route(),
+            Some(RoutePref::Manual { .. })
+        ));
+        // Dangling alt memory (profile not in the backup): dropped,
+        // import still succeeds, VPN fallback remains available.
+        let mut dangling = payload();
+        dangling.state.previous_non_direct_route = Some(RoutePref::Xray {
+            profile_id: "gone".into(),
+        });
+        validate_payload(&mut dangling).unwrap();
+        assert_eq!(dangling.state.previous_non_direct_route, None);
+        assert_eq!(
+            dangling.state.restorable_previous_route(),
+            Some(RoutePref::Vpn)
+        );
+        // Crafted manual memory (unknown proxy type): dropped the
+        // same way, never silently turned into SOCKS5.
+        let mut crafted = payload();
+        crafted.state.previous_non_direct_route = Some(RoutePref::Manual {
+            proxy_type: "https".into(),
+            host: "proxy.example".into(),
+            port: 8080,
+            username: String::new(),
+        });
+        validate_payload(&mut crafted).unwrap();
+        assert_eq!(crafted.state.previous_non_direct_route, None);
+        // Old backups without the field import with no memory.
+        let mut old = payload();
+        old.state.previous_non_direct_route = None;
+        assert!(!serde_json::to_string(&old.state)
+            .unwrap()
+            .contains("previousNonDirectRoute"));
+        let text = encrypt_backup(&old, "correct horse battery").unwrap();
+        let mut back = decrypt_backup(&text, "correct horse battery").unwrap();
+        validate_payload(&mut back).unwrap();
+        assert_eq!(back.state.previous_non_direct_route, None);
     }
 
     #[test]
