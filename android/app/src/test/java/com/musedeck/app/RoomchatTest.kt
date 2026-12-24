@@ -1381,16 +1381,16 @@ class RoomchatTest {
             body.substring(links[0].start, links[0].start + 18)
         )
         assertTrue(body.substring(links[0].end).contains("terima"))
-        // Empty label ok; two markers both parse, in order.
+        // Two markers both parse, in order (label required, desktop parity).
         val two = parseSideChatLinks(
             "[musedeck-sidechat account=\"Beta\" " +
-                "url=\"https://muse.ai/thread/t1111111\" label=\"\"] " +
+                "url=\"https://muse.ai/thread/t1111111\" label=\"pertama\"] " +
                 "[musedeck-sidechat account=\"Alpha Beta\" " +
                 "url=\"https://muse.ai/thread/t2222222\" " +
                 "label=\"kedua\"]"
         )
         assertEquals(2, two.size)
-        assertEquals("", two[0].label)
+        assertEquals("pertama", two[0].label)
         assertEquals("Alpha Beta", two[1].account)
         // Adversarial / broken markers stay plain text.
         val broken = listOf(
