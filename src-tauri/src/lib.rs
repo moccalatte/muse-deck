@@ -3981,6 +3981,50 @@ async fn open_saved_chat(
     Ok(snapshot(&app))
 }
 
+/// Open a room side-chat marker link in the named account: the
+/// shell resolved the marker's account name to an account id on
+/// this device; here the link is re-validated strictly (exactly
+/// https://muse.ai/thread/<id>, nothing riding along — room
+/// text is written by someone else), the account is woken/switched
+/// through the same fail-closed route as any switch, and its own
+/// webview navigates. Never the system browser, never a different
+/// account than the one asked for.
+#[tauri::command]
+async fn open_account_thread(
+    app: AppHandle,
+    account_id: String,
+    url: String,
+) -> Result<Snapshot, String> {
+    if *app.state::<AppState>().locked.lock().unwrap() {
+        return Err("Muse Deck is locked.".to_string());
+    }
+    let url = organize::validate_muse_thread_url(&url)?;
+    {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().unwrap();
+        if !store.state.accounts.iter().any(|a| a.id == account_id) {
+            return Err("That account no longer exists.".to_string());
+        }
+    }
+    switch_account(app.clone(), account_id.clone()).await?;
+    let parsed = Url::parse(&url).map_err(|e| e.to_string())?;
+    match app.get_webview(&account_label(&account_id)) {
+        Some(webview) => {
+            webview
+                .navigate(parsed)
+                .map_err(|e| format!("That chat could not be opened: {e}"))?;
+        }
+        None => {
+            return Err(
+                "That account's page could not be opened yet. Try opening the account first."
+                    .to_string(),
+            );
+        }
+    }
+    emit_state(&app);
+    Ok(snapshot(&app))
+}
+
 /// How long a new-side-chat capture waits for the created chat's
 /// URL before giving up honestly. Long enough to sign in, think,
 /// and write a first message; the banner counts it down and
@@ -7437,6 +7481,7 @@ pub fn run() {
             delete_decision_note,
             move_saved_chat,
             open_saved_chat,
+            open_account_thread,
             start_new_side_chat,
             cancel_new_side_chat,
             restore_organize,

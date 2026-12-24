@@ -240,6 +240,56 @@ pub fn validate_muse_url(raw: &str) -> Result<String, String> {
     Ok(url.to_string())
 }
 
+/// The strict URL rule for a room side-chat marker link: exactly
+/// `https://muse.ai/thread/<id>` where the id is 8–64 chars of
+/// `[A-Za-z0-9-]`. Unlike a saved chat (user-pasted, any muse.ai
+/// page), a marker arrives inside room text written by someone
+/// else, so nothing extra rides along: no query, fragment,
+/// credentials, non-443 port, subdomain, trailing slash, extra
+/// path segment, or percent-encoded trickery. The returned string
+/// is the parser-canonical form, never the raw input.
+pub fn validate_muse_thread_url(raw: &str) -> Result<String, String> {
+    let invalid = || "That side-chat link is not valid.".to_string();
+    // The raw shape is checked exactly, not via the URL parser:
+    // WHATWG parsing silently normalizes dot segments, default
+    // ports, and empty query/fragment markers, which would let
+    // spellings through that are not the one canonical link.
+    // No trimming either: a marker link is machine-written, so
+    // anything padded or smuggled with tabs/newlines/backslashes
+    // is not the link it claims to be.
+    if raw.is_empty()
+        || raw.len() > MAX_URL_CHARS
+        || raw
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return Err(invalid());
+    }
+    let (scheme, rest) = raw.split_once("://").ok_or_else(invalid)?;
+    if !scheme.eq_ignore_ascii_case("https") {
+        return Err(invalid());
+    }
+    // Authority is exactly the host, optionally with the default
+    // :443 spelled out — that one check excludes credentials,
+    // subdomains, look-alike/trailing-dot hosts, and other ports.
+    let (authority, path) = rest.split_once('/').ok_or_else(invalid)?;
+    let host = authority.strip_suffix(":443").unwrap_or(authority);
+    if !host.eq_ignore_ascii_case("muse.ai") {
+        return Err(invalid());
+    }
+    // Path is exactly thread/<id>: no trailing slash, extra
+    // segment, query, or fragment can hide in the id charset.
+    let thread_id = path.strip_prefix("thread/").ok_or_else(invalid)?;
+    if !(8..=64).contains(&thread_id.len())
+        || !thread_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return Err(invalid());
+    }
+    Ok(format!("https://muse.ai/thread/{thread_id}"))
+}
+
 fn valid_id(id: &str) -> bool {
     crate::store::safe_id_component(id) == id && !id.is_empty()
 }
@@ -631,6 +681,95 @@ mod tests {
             "",
         ] {
             assert!(validate_muse_url(bad).is_err(), "accepted {bad}");
+        }
+    }
+
+    #[test]
+    fn muse_thread_url_rule_is_exact() {
+        // Canonical marker links pass and come back unchanged;
+        // boundary id lengths (8 and 64) are in.
+        for good in [
+            "https://muse.ai/thread/12345678",
+            "https://muse.ai/thread/AbC-123-xYz9",
+            concat!(
+                "https://muse.ai/thread/",
+                "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+            ),
+        ] {
+            assert_eq!(
+                validate_muse_thread_url(good).as_deref(),
+                Ok(good),
+                "rejected {good}"
+            );
+        }
+        let longest = format!("https://muse.ai/thread/{}", "a".repeat(64));
+        assert!(validate_muse_thread_url(&longest).is_ok());
+        // An explicit :443 is the https default and canonicalizes
+        // away; every other port is rejected below.
+        assert_eq!(
+            validate_muse_thread_url("https://muse.ai:443/thread/12345678").as_deref(),
+            Ok("https://muse.ai/thread/12345678")
+        );
+        // Scheme/host case is the same origin; canonicalized out.
+        assert_eq!(
+            validate_muse_thread_url("HTTPS://MUSE.AI/thread/12345678").as_deref(),
+            Ok("https://muse.ai/thread/12345678")
+        );
+        let too_long = format!("https://muse.ai/thread/{}", "a".repeat(65));
+        for bad in [
+            // Scheme / host look-alikes and smuggling shapes.
+            "http://muse.ai/thread/12345678",
+            "//muse.ai/thread/12345678",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "https://www.muse.ai/thread/12345678",
+            "https://muse.ai.evil.example/thread/12345678",
+            "https://evil-muse.ai/thread/12345678",
+            "https://muse.ai./thread/12345678",
+            "https://muse.ai@evil.example/thread/12345678",
+            "https://user:pass@muse.ai/thread/12345678",
+            "https://user@muse.ai/thread/12345678",
+            "https://muse.ai:8443/thread/12345678",
+            "https://muse.ai:80/thread/12345678",
+            "https://muse.ai:0443/thread/12345678",
+            "https://muse.ai:/thread/12345678",
+            "https://muse.ai:443:443/thread/12345678",
+            " https://muse.ai/thread/12345678",
+            "https://muse.ai/thread/12345678 ",
+            "https://muse.ai\\thread\\12345678",
+            "https://muse.ai\t/thread/12345678",
+            // Path must be exactly /thread/<id>.
+            "https://muse.ai/",
+            "https://muse.ai/thread",
+            "https://muse.ai/thread/",
+            "https://muse.ai/thread/new",
+            "https://muse.ai/chat/12345678",
+            "https://muse.ai/Thread/12345678",
+            "https://muse.ai/thread/12345678/",
+            "https://muse.ai/thread/12345678/extra",
+            "https://muse.ai//thread/12345678",
+            "https://muse.ai/thread//12345678",
+            "https://muse.ai/./thread/12345678",
+            "https://muse.ai/thread/../thread/12345678",
+            "https://muse.ai/%2e/thread/12345678",
+            "https://muse.ai/thread/%2e%2e/thread/12345678",
+            // Nothing rides along.
+            "https://muse.ai/thread/12345678?next=/evil",
+            "https://muse.ai/thread/12345678?",
+            "https://muse.ai/thread/12345678#frag",
+            "https://muse.ai/thread/12345678#",
+            // Id charset and length.
+            "https://muse.ai/thread/1234567",
+            "https://muse.ai/thread/abc_def1",
+            "https://muse.ai/thread/abc.def1",
+            "https://muse.ai/thread/abc%2fdef1",
+            "https://muse.ai/thread/%31%32%33%34%35%36%37%38",
+            "https://muse.ai/thread/abc+def1",
+            "https://muse.ai/thread/abc~def1",
+            too_long.as_str(),
+            "",
+        ] {
+            assert!(validate_muse_thread_url(bad).is_err(), "accepted {bad:?}");
         }
     }
 

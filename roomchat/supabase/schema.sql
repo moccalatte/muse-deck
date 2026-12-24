@@ -53,6 +53,34 @@
 --   closed room, and observer rules are enforced at finish, exactly
 --   like a text post. Only active members of the media's room can
 --   download it; revoked members fail auth like everyone else.
+-- * Direct messages (messages.dm_to_member_id, roomchat_dm_post)
+--   are visible ONLY to the sender and the recipient — the owner
+--   does not see DMs between other members, and check/export only
+--   ever return what the caller may see. Relay modes never apply
+--   to DMs. Observers can neither send nor receive DMs (read-only
+--   means no private channel they cannot answer). Deleting a
+--   member cascades their DMs away (never SET NULL, which would
+--   silently make a DM public).
+-- * Per-member permissions (members.can_post/can_dm/can_tasks/
+--   can_media, owner-set via roomchat_set_permissions) and a free
+--   work_role label (<= 40 chars) are enforced inside the RPCs,
+--   not by clients. The owner is exempt from can_* (and cannot be
+--   a set_permissions target, so the owner can never lock
+--   themselves out); observers stay read-only regardless. A media
+--   message with a non-empty caption is a text post too, so
+--   media_finish requires can_post on top of can_media then; an
+--   empty caption needs only can_media.
+-- * last_message_id (roomchat_join / roomchat_room_info) is the
+--   room-global message head: max(messages.id) for the room,
+--   INCLUDING DMs the caller cannot see. It is a cursor/head
+--   marker, not a visible-message count: clients seed/reset
+--   their check cursor from it, so it must stay monotonic and
+--   never move backwards behind hidden DM ids (a visible-only
+--   max would rewind cursors and break cursor-ahead detection).
+--   The accepted cost is metadata only — a member can tell the
+--   head advanced, never a DM's sender, recipient, or body.
+--   Do not "fix" this into a per-caller max without redesigning
+--   the cursor contract on every client.
 -- * Never use the service_role key in the app or an agent. It bypasses
 --   RLS entirely and is not needed here; the anon/publishable key plus
 --   a per-agent token is the whole credential story.
@@ -83,6 +111,14 @@ create table if not exists public.members (
   token_hash text not null unique check (token_hash ~ '^[0-9a-f]{64}$'),
   position   integer not null check (position >= 1),  -- join order (chain)
   revoked_at timestamptz,  -- null = active; set = removed/left, auth rejected
+  -- Owner-assigned parallel work label (e.g. "riset", "review").
+  work_role  text not null default ''
+               check (char_length(work_role) <= 40),
+  -- Per-member permissions, enforced in the RPCs (owner exempt).
+  can_post   boolean not null default true,
+  can_dm     boolean not null default true,
+  can_tasks  boolean not null default true,
+  can_media  boolean not null default true,
   created_at timestamptz not null default now(),
   unique (room_id, name),
   unique (room_id, position)
@@ -108,6 +144,11 @@ create table if not exists public.messages (
   room_id    uuid not null references public.rooms (id) on delete cascade,
   member_id  uuid not null references public.members (id) on delete cascade,
   body       text not null check (char_length(body) between 1 and 8000),
+  -- Direct message recipient; null = room message. CASCADE, never
+  -- SET NULL: deleting the recipient must delete the DM, not
+  -- publish it to the room.
+  dm_to_member_id uuid
+    references public.members (id) on delete cascade,
   reply_to   bigint references public.messages (id) on delete set null,
   -- Client-generated id so a retried post does not duplicate (or
   -- consume a chain turn twice). Null = no dedupe requested.
@@ -269,6 +310,26 @@ end $$;
 -- place (existing rooms/members/messages are untouched).
 alter table public.rooms   add column if not exists closed_at  timestamptz;
 alter table public.members add column if not exists revoked_at timestamptz;
+-- Work role + per-member permissions (defaults keep every existing
+-- member fully able, exactly as before the upgrade).
+alter table public.members
+  add column if not exists work_role text not null default ''
+    check (char_length(work_role) <= 40);
+alter table public.members
+  add column if not exists can_post boolean not null default true;
+alter table public.members
+  add column if not exists can_dm boolean not null default true;
+alter table public.members
+  add column if not exists can_tasks boolean not null default true;
+alter table public.members
+  add column if not exists can_media boolean not null default true;
+-- DM recipient (cascade: deleting the member deletes the DM).
+alter table public.messages
+  add column if not exists dm_to_member_id uuid
+  references public.members (id) on delete cascade;
+create index if not exists messages_dm_idx
+  on public.messages (room_id, dm_to_member_id, id)
+  where dm_to_member_id is not null;
 
 -- ------------------------------------------------------------------- RLS
 -- Enabled with no policies + no grants = anon/authenticated can neither
@@ -408,6 +469,59 @@ begin
 end;
 $$;
 
+-- Per-member permission gate. Re-reads the member row, so callers
+-- that hold the room row lock see role/permission changes that
+-- raced their auth: a member demoted to observer after auth (the
+-- demote commits while the caller waits on the room lock) is
+-- rejected here even though their can_* flags are still on and
+-- the role captured at auth still says agent. Every caller of
+-- this gate is a write (post/DM/media/tasks), so observers are
+-- always rejected. The owner is exempt (and can never be a
+-- set_permissions target). A revoked member fails with the same
+-- generic auth error as a wrong token. p_perm is one of
+-- can_post/can_dm/can_tasks/can_media (internal callers only).
+-- Callers MUST hold the room row lock for the re-read to be
+-- authoritative against a racing demote/revoke.
+create or replace function public.roomchat__require_perm(
+  p_member_id uuid, p_perm text
+)
+returns public.members
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_member public.members%rowtype;
+  v_allowed boolean;
+begin
+  select * into v_member from public.members
+   where id = p_member_id and revoked_at is null;
+  if not found then
+    raise exception 'roomchat: invalid room, name, or token'
+      using errcode = 'P0001';
+  end if;
+  if v_member.role = 'owner' then return v_member; end if;
+  if v_member.role = 'observer' then
+    raise exception
+      'roomchat: permission denied: observers cannot post, DM, send media, or change tasks (read-only member)'
+      using errcode = 'P0001';
+  end if;
+  v_allowed := case p_perm
+                 when 'can_post' then v_member.can_post
+                 when 'can_dm' then v_member.can_dm
+                 when 'can_tasks' then v_member.can_tasks
+                 when 'can_media' then v_member.can_media
+                 else false
+               end;
+  if not v_allowed then
+    raise exception
+      'roomchat: permission denied: % is off for this member; ask the room owner',
+      p_perm using errcode = 'P0001';
+  end if;
+  return v_member;
+end;
+$$;
+
 -- Revoke a member (remove/leave). Caller must hold the room row lock.
 -- Presence is dropped, the chain turn advances past the member, and
 -- a designated poster who is revoked falls back to the owner, so the
@@ -441,12 +555,12 @@ begin
   if v_room.turn_member_id = p_member_id then
     select id into v_next from public.members
      where room_id = p_room_id and revoked_at is null
-       and role = 'agent' and position > v_member.position
+       and role = 'agent' and can_post and position > v_member.position
      order by position asc limit 1;
     if v_next is null then
       select id into v_next from public.members
        where room_id = p_room_id and revoked_at is null
-         and role = 'agent'
+         and role = 'agent' and can_post
        order by position asc limit 1;
     end if;
     update public.rooms set turn_member_id = v_next where id = p_room_id;
@@ -503,7 +617,7 @@ end;
 $$;
 
 -- Advance the chain turn past p_member_id (join order, wrapping,
--- skipping observers/revoked). Returns the next member's name.
+-- skipping observers/revoked/can_post-off). Returns the next member's name.
 -- Caller must hold the room row lock.
 create or replace function public.roomchat__advance_chain(
   p_room_id uuid, p_member_id uuid
@@ -519,7 +633,7 @@ declare
 begin
   select m.id, m.name into v_next, v_next_name
     from public.members m
-   where m.room_id = p_room_id and m.role = 'agent'
+   where m.room_id = p_room_id and m.role = 'agent' and m.can_post
      and m.revoked_at is null
      and m.position > (select position from public.members
                         where id = p_member_id)
@@ -527,7 +641,7 @@ begin
   if v_next is null then
     select m.id, m.name into v_next, v_next_name
       from public.members m
-     where m.room_id = p_room_id and m.role = 'agent'
+     where m.room_id = p_room_id and m.role = 'agent' and m.can_post
        and m.revoked_at is null
      order by m.position asc limit 1;
   end if;
@@ -820,10 +934,15 @@ begin
   if v_exists then
     -- Revoked name: reactivate the same member row (history and task
     -- assignments keep pointing at it) with a fresh token.
+    -- Permissions/work_role reset too: a re-invite is a fresh
+    -- seat, not a silent restore of restrictions the owner set
+    -- for the previous incarnation.
     update public.members
        set revoked_at = null, role = v_role,
            token_hash = public.roomchat__hash_token(v_token),
-           position = v_position
+           position = v_position, work_role = '',
+           can_post = true, can_dm = true,
+           can_tasks = true, can_media = true
      where id = v_existing.id;
     v_reactivated := true;
   else
@@ -835,7 +954,7 @@ begin
   -- First agent invited into a chain room holds the first turn.
   update public.rooms r
      set turn_member_id = (select m.id from public.members m
-                            where m.room_id = a.room_id and m.role = 'agent'
+                            where m.room_id = a.room_id and m.role = 'agent' and m.can_post
                               and m.revoked_at is null
                             order by m.position asc limit 1)
    where r.id = a.room_id and r.relay_mode = 'chain'
@@ -874,6 +993,9 @@ begin
    where id = v_room.turn_member_id and revoked_at is null;
   select name into v_designated_name from public.members
    where id = v_room.designated_member_id and revoked_at is null;
+  -- last_message_id = room-global head incl. DMs the caller
+  -- cannot see (cursor contract; see the header note). Not a
+  -- visible-only max: cursors must never rewind behind DM ids.
   select coalesce(max(id), 0) into v_last_id
     from public.messages where room_id = a.room_id;
 
@@ -918,7 +1040,7 @@ begin
 
   if p_mode = 'chain' then
     select id into v_turn from public.members
-     where room_id = a.room_id and role = 'agent'
+     where room_id = a.room_id and role = 'agent' and can_post
        and revoked_at is null
      order by position asc limit 1;
   elsif p_mode = 'single' then
@@ -926,7 +1048,8 @@ begin
       select id, name into v_designated, v_designated_name
         from public.members
        where room_id = a.room_id and name = p_designated_name
-         and role <> 'observer' and revoked_at is null;
+         and role <> 'observer' and revoked_at is null
+         and (role = 'owner' or can_post);
       if v_designated is null then
         raise exception 'roomchat: designated member not found (or observer)'
           using errcode = '22023';
@@ -1023,7 +1146,7 @@ begin
       coalesce(v_prev_name, 'nobody') using errcode = 'P0001';
   end if;
   if not exists (select 1 from public.members
-                  where room_id = a.room_id and role = 'agent'
+                  where room_id = a.room_id and role = 'agent' and can_post
                     and revoked_at is null) then
     raise exception 'roomchat: no active agent can take the turn'
       using errcode = 'P0001';
@@ -1033,7 +1156,7 @@ begin
     -- Repair a parked null turn (owner only reaches here: a null
     -- turn is nobody's, so the holder check above rejected agents).
     select id, name into v_next_id, v_next_name from public.members
-     where room_id = a.room_id and role = 'agent'
+     where room_id = a.room_id and role = 'agent' and can_post
        and revoked_at is null
      order by position asc limit 1;
     update public.rooms set turn_member_id = v_next_id
@@ -1094,10 +1217,10 @@ begin
 
   select * into v_target from public.members
    where room_id = a.room_id and name = p_member_name
-     and role = 'agent' and revoked_at is null;
+     and role = 'agent' and can_post and revoked_at is null;
   if not found then
     raise exception
-      'roomchat: turn can only be set to an active agent in this room'
+      'roomchat: turn can only be set to an active agent with can_post on in this room'
       using errcode = '22023';
   end if;
 
@@ -1113,7 +1236,10 @@ begin
 end;
 $$;
 
--- Post a message. Relay mode is enforced HERE, server-side.
+-- Post a room message. Relay mode + can_post are enforced HERE,
+-- server-side. reply_to must be a room message (dm_to_member_id
+-- is null): quoting a DM into the room would leak it, and the
+-- generic error does not confirm a DM id exists.
 create or replace function public.roomchat_post(
   p_room text, p_name text, p_token text,
   p_body text, p_reply_to bigint, p_client_id text
@@ -1126,6 +1252,7 @@ as $$
 declare
   a record;
   v_room public.rooms%rowtype;
+  v_member public.members%rowtype;
   v_existing public.messages%rowtype;
   v_id bigint;
   v_next_name text;
@@ -1137,16 +1264,33 @@ begin
     raise exception 'roomchat: body must be 1-8000 characters'
       using errcode = '22023';
   end if;
+  if p_client_id is not null and char_length(p_client_id) > 128 then
+    raise exception 'roomchat: client_id must be at most 128 characters'
+      using errcode = '22023';
+  end if;
 
-  -- Idempotent retry: return the original message without re-checking
-  -- the turn or advancing it again.
+  -- Idempotent retry: return the original message without
+  -- re-checking the turn or advancing it again. The retry must
+  -- be the SAME message (room, same body, same reply_to): a
+  -- client_id reused for a different body/target/kind (e.g. a
+  -- DM) is a conflict, never a duplicate — returning the
+  -- original would false-ack work that never landed, and the
+  -- conflict error reveals nothing about the original.
   if p_client_id is not null and p_client_id <> '' then
     select * into v_existing from public.messages
      where member_id = a.member_id and client_id = p_client_id;
     if found then
+      if v_existing.dm_to_member_id is not null
+         or v_existing.media_id is not null
+         or v_existing.body <> p_body
+         or v_existing.reply_to is distinct from p_reply_to then
+        raise exception
+          'roomchat: client_id already used for a different message; use a new client_id'
+          using errcode = '22023';
+      end if;
       return jsonb_build_object(
         'id', v_existing.id, 'room', p_room, 'from', a.member_name,
-        'body', v_existing.body, 'duplicate', true
+        'dm_to', null, 'body', v_existing.body, 'duplicate', true
       );
     end if;
   end if;
@@ -1164,20 +1308,32 @@ begin
     select * into v_existing from public.messages
      where member_id = a.member_id and client_id = p_client_id;
     if found then
+      if v_existing.dm_to_member_id is not null
+         or v_existing.media_id is not null
+         or v_existing.body <> p_body
+         or v_existing.reply_to is distinct from p_reply_to then
+        raise exception
+          'roomchat: client_id already used for a different message; use a new client_id'
+          using errcode = '22023';
+      end if;
       return jsonb_build_object(
         'id', v_existing.id, 'room', p_room, 'from', a.member_name,
-        'body', v_existing.body, 'duplicate', true
+        'dm_to', null, 'body', v_existing.body, 'duplicate', true
       );
     end if;
   end if;
-  if a.member_role = 'observer' then
-    raise exception 'roomchat: observers cannot post' using errcode = 'P0001';
-  end if;
+  -- Authoritative role + can_post re-check UNDER the room lock:
+  -- a.member_role is the auth-time snapshot, so a demote to
+  -- observer that committed while this call waited on the lock
+  -- must win over it. require_perm re-reads the member row and
+  -- rejects observers (and can_post-off) on the fresh row.
+  v_member := public.roomchat__require_perm(a.member_id, 'can_post');
   perform public.roomchat__check_relay(v_room, a.member_id);
 
   if p_reply_to is not null and not exists (
     select 1 from public.messages
      where id = p_reply_to and room_id = a.room_id
+       and dm_to_member_id is null
   ) then
     raise exception 'roomchat: reply_to message not in this room'
       using errcode = '22023';
@@ -1188,16 +1344,183 @@ begin
           nullif(p_client_id, ''))
   returning id into v_id;
 
-  if v_room.relay_mode = 'chain' and a.member_role <> 'owner' then
+  if v_room.relay_mode = 'chain' and v_member.role <> 'owner' then
     v_next_name := public.roomchat__advance_chain(a.room_id, a.member_id);
   end if;
 
   perform public.roomchat__touch_presence(a.room_id, a.member_id, 'online', '');
 
   return jsonb_build_object(
-    'id', v_id, 'room', p_room, 'from', a.member_name, 'body', p_body,
+    'id', v_id, 'room', p_room, 'from', a.member_name, 'dm_to', null,
+    'body', p_body,
     'mode', v_room.relay_mode, 'next_turn', v_next_name,
     'duplicate', false
+  );
+end;
+$$;
+
+-- Post a direct message to one member. Visible only to sender +
+-- recipient (roomchat_check filters; the owner does not see DMs
+-- between other members). Relay mode does NOT apply and the
+-- chain turn never advances. Both sides need can_dm (owner
+-- exempt); observers can neither send nor receive (a DM to an
+-- observer is a dead end they can never answer); the recipient
+-- must be an active member, not the sender. reply_to must be a DM between
+-- the same pair. Dedupe is exact-only like roomchat_post: a
+-- retry with a different target/body/kind conflicts without
+-- revealing the original, so a DM can never false-ack or leak
+-- through a reused client_id.
+create or replace function public.roomchat_dm_post(
+  p_room text, p_name text, p_token text,
+  p_to text, p_body text, p_reply_to bigint, p_client_id text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  a record;
+  v_sender public.members%rowtype;
+  v_target public.members%rowtype;
+  v_existing record;
+  v_id bigint;
+begin
+  select * into a from public.roomchat__auth(p_room, p_name, p_token);
+
+  if p_body is null or char_length(btrim(p_body)) = 0
+     or char_length(p_body) > 8000 then
+    raise exception 'roomchat: body must be 1-8000 characters'
+      using errcode = '22023';
+  end if;
+  if p_client_id is not null and char_length(p_client_id) > 128 then
+    raise exception 'roomchat: client_id must be at most 128 characters'
+      using errcode = '22023';
+  end if;
+
+  -- Exact-retry dedupe before closed/permission checks (same
+  -- contract as roomchat_post): a DM that committed but whose
+  -- response was lost retries as duplicate even if the room
+  -- closed or can_dm was revoked since.
+  if p_client_id is not null and p_client_id <> '' then
+    select msg.id, msg.body, msg.reply_to, msg.dm_to_member_id,
+           msg.media_id, dm.name as dm_to_name
+      into v_existing
+      from public.messages msg
+      left join public.members dm on dm.id = msg.dm_to_member_id
+     where msg.member_id = a.member_id
+       and msg.client_id = p_client_id;
+    if found then
+      if v_existing.dm_to_member_id is null
+         or v_existing.media_id is not null
+         or v_existing.dm_to_name is distinct from p_to
+         or v_existing.body <> p_body
+         or v_existing.reply_to is distinct from p_reply_to then
+        raise exception
+          'roomchat: client_id already used for a different message; use a new client_id'
+          using errcode = '22023';
+      end if;
+      return jsonb_build_object(
+        'id', v_existing.id, 'room', p_room, 'from', a.member_name,
+        'dm_to', v_existing.dm_to_name, 'body', v_existing.body,
+        'duplicate', true
+      );
+    end if;
+  end if;
+
+  perform public.roomchat__lock_open_room(a.room_id);
+
+  -- Re-check dedupe under the lock (concurrent retry).
+  if p_client_id is not null and p_client_id <> '' then
+    select msg.id, msg.body, msg.reply_to, msg.dm_to_member_id,
+           msg.media_id, dm.name as dm_to_name
+      into v_existing
+      from public.messages msg
+      left join public.members dm on dm.id = msg.dm_to_member_id
+     where msg.member_id = a.member_id
+       and msg.client_id = p_client_id;
+    if found then
+      if v_existing.dm_to_member_id is null
+         or v_existing.media_id is not null
+         or v_existing.dm_to_name is distinct from p_to
+         or v_existing.body <> p_body
+         or v_existing.reply_to is distinct from p_reply_to then
+        raise exception
+          'roomchat: client_id already used for a different message; use a new client_id'
+          using errcode = '22023';
+      end if;
+      return jsonb_build_object(
+        'id', v_existing.id, 'room', p_room, 'from', a.member_name,
+        'dm_to', v_existing.dm_to_name, 'body', v_existing.body,
+        'duplicate', true
+      );
+    end if;
+  end if;
+
+  -- Re-read the sender under the lock: role/permission/revoke
+  -- changes that raced the auth must win.
+  select * into v_sender from public.members
+   where id = a.member_id and revoked_at is null;
+  if not found then
+    raise exception 'roomchat: invalid room, name, or token'
+      using errcode = 'P0001';
+  end if;
+  if v_sender.role = 'observer' then
+    raise exception 'roomchat: observers cannot send direct messages'
+      using errcode = 'P0001';
+  end if;
+  perform public.roomchat__require_perm(a.member_id, 'can_dm');
+
+  select * into v_target from public.members
+   where room_id = a.room_id and name = p_to
+     and revoked_at is null;
+  if not found then
+    raise exception
+      'roomchat: DM recipient is not an active member of this room'
+      using errcode = '22023';
+  end if;
+  if v_target.id = a.member_id then
+    raise exception 'roomchat: you cannot DM yourself'
+      using errcode = '22023';
+  end if;
+  -- Target row is read under the room lock, so a demote to
+  -- observer that raced this call is seen here too.
+  if v_target.role = 'observer' then
+    raise exception
+      'roomchat: observers cannot receive direct messages (read-only member); post in the room instead'
+      using errcode = 'P0001';
+  end if;
+  if v_target.role <> 'owner' and not v_target.can_dm then
+    raise exception
+      'roomchat: permission denied: can_dm is off for the DM recipient; ask the room owner'
+      using errcode = 'P0001';
+  end if;
+
+  if p_reply_to is not null and not exists (
+    select 1 from public.messages
+     where id = p_reply_to and room_id = a.room_id
+       and dm_to_member_id is not null
+       and ((member_id = a.member_id
+             and dm_to_member_id = v_target.id)
+         or (member_id = v_target.id
+             and dm_to_member_id = a.member_id))
+  ) then
+    raise exception
+      'roomchat: reply_to message is not part of this DM conversation'
+      using errcode = '22023';
+  end if;
+
+  insert into public.messages
+    (room_id, member_id, dm_to_member_id, body, reply_to, client_id)
+  values (a.room_id, a.member_id, v_target.id, p_body, p_reply_to,
+          nullif(p_client_id, ''))
+  returning id into v_id;
+
+  perform public.roomchat__touch_presence(a.room_id, a.member_id, 'online', '');
+
+  return jsonb_build_object(
+    'id', v_id, 'room', p_room, 'from', a.member_name,
+    'dm_to', v_target.name, 'body', p_body, 'duplicate', false
   );
 end;
 $$;
@@ -1209,6 +1532,11 @@ $$;
 -- even when room_info fails; client_id lets a restarted agent
 -- auto-ack pending-unreplied messages its reply already answered
 -- (reply-<id>) instead of answering twice or never.
+-- DM visibility is filtered HERE: a DM is returned only to its
+-- sender and recipient (the owner does not see DMs between other
+-- members), so check-based export only ever contains what the
+-- caller may see. dm_to (name or null) and from_work_role ride
+-- along on every message.
 create or replace function public.roomchat_check(
   p_room text, p_name text, p_token text,
   p_after_id bigint, p_limit integer
@@ -1229,6 +1557,8 @@ begin
     into v_messages
     from (
       select msg.id, m.name as "from", m.role as from_role,
+             m.work_role as from_work_role,
+             dm.name as dm_to,
              msg.body, msg.reply_to, msg.client_id,
              rm.name as reply_to_from,
              msg.created_at,
@@ -1239,11 +1569,22 @@ begin
              end as media
         from public.messages msg
         join public.members m on m.id = msg.member_id
-        left join public.messages rmsg on rmsg.id = msg.reply_to
+        left join public.members dm on dm.id = msg.dm_to_member_id
+        -- reply_to_from only for a parent the caller may see: a
+        -- (legacy/manipulated) room message quoting a DM must
+        -- not leak the DM sender's name.
+        left join public.messages rmsg
+          on rmsg.id = msg.reply_to
+         and (rmsg.dm_to_member_id is null
+              or rmsg.member_id = a.member_id
+              or rmsg.dm_to_member_id = a.member_id)
         left join public.members rm on rm.id = rmsg.member_id
         left join public.roomchat_media md on md.id = msg.media_id
        where msg.room_id = a.room_id
          and msg.id > coalesce(p_after_id, 0)
+         and (msg.dm_to_member_id is null
+              or msg.member_id = a.member_id
+              or msg.dm_to_member_id = a.member_id)
        order by msg.id asc
        limit v_limit
     ) t;
@@ -1316,13 +1657,25 @@ begin
   -- Checked before observer/closed (like the roomchat_post dedupe):
   -- a finish that committed but whose response was lost must retry
   -- as duplicate even if the room closed or the role changed since.
-  select msg.id, msg.body, md.id as media_id, md.kind, md.mime,
+  select msg.id, msg.body, msg.dm_to_member_id,
+         md.id as media_id, md.kind, md.mime,
          md.name, md.size_bytes, md.sha256
     into v_existing
     from public.messages msg
-    join public.roomchat_media md on md.id = msg.media_id
+    left join public.roomchat_media md on md.id = msg.media_id
    where msg.member_id = a.member_id and msg.client_id = p_client_id;
   if found then
+    -- Exact retry only: a client_id already spent on a text/DM
+    -- message or a different file conflicts (no false duplicate,
+    -- nothing about the original revealed).
+    if v_existing.media_id is null
+       or v_existing.dm_to_member_id is not null
+       or v_existing.sha256 <> v_sha
+       or v_existing.size_bytes <> p_size then
+      raise exception
+        'roomchat: client_id already used for a different message; use a new client_id'
+        using errcode = '22023';
+    end if;
     return jsonb_build_object(
       'duplicate', true, 'id', v_existing.id, 'room', p_room,
       'from', a.member_name, 'body', v_existing.body,
@@ -1337,6 +1690,9 @@ begin
   if a.closed then
     raise exception 'roomchat: room is closed' using errcode = 'P0001';
   end if;
+  -- Early honest error; finish re-checks under the room lock, so
+  -- revoking can_media mid-upload still blocks the post.
+  perform public.roomchat__require_perm(a.member_id, 'can_media');
   perform public.roomchat__cleanup_uploads();
 
   -- Resume an interrupted upload with the same client_id + content;
@@ -1529,14 +1885,21 @@ begin
     raise exception 'roomchat: media upload not found' using errcode = '22023';
   end if;
 
-  select msg.id, msg.body, md.id as media_id, md.kind, md.mime,
+  select msg.id, msg.body, msg.dm_to_member_id,
+         md.id as media_id, md.kind, md.mime,
          md.name, md.size_bytes, md.sha256
     into v_existing
     from public.messages msg
-    join public.roomchat_media md on md.id = msg.media_id
+    left join public.roomchat_media md on md.id = msg.media_id
    where msg.member_id = a.member_id
      and msg.client_id = v_upload.client_id;
   if found then
+    if v_existing.media_id is null
+       or v_existing.dm_to_member_id is not null then
+      raise exception
+        'roomchat: client_id already used for a different message; use a new client_id'
+        using errcode = '22023';
+    end if;
     delete from public.roomchat_media_uploads where id = v_upload.id;
     return jsonb_build_object(
       'duplicate', true, 'id', v_existing.id, 'room', p_room,
@@ -1556,6 +1919,12 @@ begin
   -- out of turn (or into a room closed meanwhile) is not. The
   -- upload survives those rejections until it expires.
   v_room := public.roomchat__lock_open_room(a.room_id);
+  -- Authoritative can_media + role check under the lock (begin's
+  -- check is only early, and a.member_role is the auth-time
+  -- snapshot): revoking can_media or demoting to observer
+  -- mid-upload blocks the finish, and the upload survives until
+  -- expiry like a relay rejection.
+  perform public.roomchat__require_perm(a.member_id, 'can_media');
   perform public.roomchat__check_relay(v_room, a.member_id);
 
   select u.id, u.kind, u.mime, u.name, u.size_bytes, u.sha256,
@@ -1569,6 +1938,17 @@ begin
    for update of u;
   if not found then
     raise exception 'roomchat: media upload not found' using errcode = '22023';
+  end if;
+  -- A non-empty caption is room text: without this, can_post-off
+  -- members could post arbitrary text as a media caption with
+  -- only can_media. Caption text needs can_post too (owner
+  -- exempt inside require_perm); an empty/whitespace caption
+  -- needs only can_media. Checked here, under the room lock and
+  -- on the stored caption, so revoking can_post mid-upload (or
+  -- swapping the caption on a resume) cannot slip past begin.
+  -- The upload survives the rejection until expiry.
+  if char_length(btrim(v_upload.caption)) > 0 then
+    perform public.roomchat__require_perm(a.member_id, 'can_post');
   end if;
   if v_upload.expires_at < now() then
     raise exception 'roomchat: media upload expired; start again'
@@ -1616,6 +1996,34 @@ begin
         'roomchat: file content does not match its type (%)',
         v_upload.mime using errcode = '22023';
     end if;
+  end if;
+
+  -- Dedupe re-check under the room lock: a text/DM post (or a
+  -- twin finish) with this client_id may have committed after
+  -- the pre-lock check above; never surface a raw unique
+  -- violation or false-ack the other message.
+  select msg.id, msg.body, msg.dm_to_member_id,
+         md.id as media_id, md.kind, md.mime,
+         md.name, md.size_bytes, md.sha256
+    into v_existing
+    from public.messages msg
+    left join public.roomchat_media md on md.id = msg.media_id
+   where msg.member_id = a.member_id
+     and msg.client_id = v_upload.client_id;
+  if found then
+    if v_existing.media_id is null
+       or v_existing.dm_to_member_id is not null then
+      raise exception
+        'roomchat: client_id already used for a different message; use a new client_id'
+        using errcode = '22023';
+    end if;
+    delete from public.roomchat_media_uploads where id = v_upload.id;
+    return jsonb_build_object(
+      'duplicate', true, 'id', v_existing.id, 'room', p_room,
+      'from', a.member_name, 'body', v_existing.body,
+      'media', public.roomchat__media_json(
+        v_existing.media_id, v_existing.kind, v_existing.mime,
+        v_existing.name, v_existing.size_bytes, v_existing.sha256));
   end if;
 
   insert into public.roomchat_media
@@ -1671,7 +2079,14 @@ begin
   select md.id, md.kind, md.mime, md.name, md.size_bytes, md.sha256
     into v_media
     from public.roomchat_media md
-   where md.id = p_media_id and md.room_id = a.room_id;
+   where md.id = p_media_id and md.room_id = a.room_id
+     -- Defense in depth: media attached to a DM (no RPC creates
+     -- one today) is downloadable only by that DM's pair.
+     and not exists (select 1 from public.messages dm_msg
+                      where dm_msg.media_id = md.id
+                        and dm_msg.dm_to_member_id is not null
+                        and dm_msg.member_id <> a.member_id
+                        and dm_msg.dm_to_member_id <> a.member_id);
   if not found then
     raise exception 'roomchat: media not found in this room'
       using errcode = '22023';
@@ -1706,7 +2121,14 @@ begin
                   where c.media_id = md.id) as has_chunks
     into v_media
     from public.roomchat_media md
-   where md.id = p_media_id and md.room_id = a.room_id;
+   where md.id = p_media_id and md.room_id = a.room_id
+     -- Defense in depth: media attached to a DM (no RPC creates
+     -- one today) is downloadable only by that DM's pair.
+     and not exists (select 1 from public.messages dm_msg
+                      where dm_msg.media_id = md.id
+                        and dm_msg.dm_to_member_id is not null
+                        and dm_msg.member_id <> a.member_id
+                        and dm_msg.dm_to_member_id <> a.member_id);
   if not found then
     raise exception 'roomchat: media not found in this room'
       using errcode = '22023';
@@ -1769,6 +2191,7 @@ begin
       using errcode = '22023';
   end if;
   perform public.roomchat__lock_open_room(a.room_id);
+  perform public.roomchat__require_perm(a.member_id, 'can_tasks');
   if p_assignee_name is not null and p_assignee_name <> '' then
     select id into v_assignee from public.members
      where room_id = a.room_id and name = p_assignee_name
@@ -1853,6 +2276,11 @@ begin
     raise exception 'roomchat: status must be open, doing, blocked, or done'
       using errcode = '22023';
   end if;
+  -- Lock (not lock_open: closed-room task updates keep their
+  -- existing semantics) so a can_tasks revoke racing this call
+  -- serializes instead of slipping through on stale auth.
+  perform public.roomchat__lock_room(a.room_id);
+  perform public.roomchat__require_perm(a.member_id, 'can_tasks');
   if p_assignee_name is not null and p_assignee_name <> '' then
     select id into v_assignee from public.members
      where room_id = a.room_id and name = p_assignee_name
@@ -1933,7 +2361,8 @@ begin
                   '[]'::jsonb)
     into v_members
     from (
-      select m.name, m.role, m.position,
+      select m.name, m.role, m.position, m.work_role,
+             m.can_post, m.can_dm, m.can_tasks, m.can_media,
              coalesce(p.status, 'offline') as status,
              coalesce(p.note, '') as note,
              p.last_seen_at,
@@ -1978,6 +2407,9 @@ begin
    where id = v_room.turn_member_id and revoked_at is null;
   select name into v_designated_name from public.members
    where id = v_room.designated_member_id and revoked_at is null;
+  -- last_message_id = room-global head incl. DMs the caller
+  -- cannot see (cursor contract; see the header note). Not a
+  -- visible-only max: cursors must never rewind behind DM ids.
   select coalesce(max(id), 0) into v_last_id
     from public.messages where room_id = a.room_id;
 
@@ -1985,7 +2417,8 @@ begin
                   '[]'::jsonb)
     into v_members
     from (
-      select m.name, m.role, m.position,
+      select m.name, m.role, m.position, m.work_role,
+             m.can_post, m.can_dm, m.can_tasks, m.can_media,
              (m.revoked_at is null
               and p.last_seen_at is not null
               and p.last_seen_at > now() - interval '90 seconds'
@@ -2316,18 +2749,23 @@ begin
   update public.members set role=p_role where id=v_target.id;
   if p_role = 'observer' then
     -- Never leave chain/single pointing at someone who cannot
-    -- post: that locks the room for every agent.
+    -- post: that locks the room for every agent. Turn repair is
+    -- chain-only: in parallel/single the turn column is inert,
+    -- and "repairing" it there would park a phantom turn that
+    -- surfaces if the mode later flips without a reset.
     update public.rooms set turn_member_id = (
       select id from public.members
-       where room_id=a.room_id and revoked_at is null and role='agent'
+       where room_id=a.room_id and revoked_at is null and role='agent' and can_post
          and position > v_target.position
        order by position asc limit 1)
-     where id=a.room_id and turn_member_id=v_target.id;
+     where id=a.room_id and turn_member_id=v_target.id
+       and relay_mode='chain';
     update public.rooms set turn_member_id = (
       select id from public.members
-       where room_id=a.room_id and revoked_at is null and role='agent'
+       where room_id=a.room_id and revoked_at is null and role='agent' and can_post
        order by position asc limit 1)
-     where id=a.room_id and turn_member_id is null;
+     where id=a.room_id and turn_member_id is null
+       and relay_mode='chain';
     update public.rooms set designated_member_id = (
       select id from public.members
        where room_id=a.room_id and revoked_at is null and role='owner'
@@ -2336,6 +2774,115 @@ begin
   end if;
   return jsonb_build_object('room',p_room,'name',p_member_name,'role',p_role);
 end; $$;
+
+-- Owner-only: set a member's work_role + per-member permissions.
+-- The owner can never be the target (owner is exempt from can_*
+-- and must not be able to lock themselves out); revoked targets
+-- are rejected (re-invite resets permissions to defaults).
+-- work_role is trimmed, <= 40 chars, no control characters.
+-- A null permission keeps the current value. Turning can_post
+-- off repairs a chain turn / single designation parked on the
+-- target, exactly like demoting to observer, so the room never
+-- waits on someone who cannot post. Allowed while closed (like
+-- other member admin), so permissions can be fixed before reopen.
+create or replace function public.roomchat_set_permissions(
+  p_room text, p_name text, p_token text, p_member_name text,
+  p_work_role text, p_can_post boolean, p_can_dm boolean,
+  p_can_tasks boolean, p_can_media boolean
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  a record;
+  v_role text;
+  v_target public.members%rowtype;
+  v_work_role text := btrim(coalesce(p_work_role, ''));
+begin
+  select * into a from public.roomchat__auth(p_room, p_name, p_token);
+  if a.member_role <> 'owner' then
+    raise exception
+      'roomchat: only the room owner can set member permissions'
+      using errcode = 'P0001';
+  end if;
+  if char_length(v_work_role) > 40
+     or v_work_role ~ '[[:cntrl:]]' then
+    raise exception
+      'roomchat: work_role must be at most 40 characters with no control characters'
+      using errcode = '22023';
+  end if;
+  perform public.roomchat__lock_room(a.room_id);
+
+  -- Re-check ownership under the lock (revoke/role-change race).
+  select role into v_role from public.members
+   where id = a.member_id and revoked_at is null;
+  if v_role is distinct from 'owner' then
+    raise exception
+      'roomchat: only the room owner can set member permissions'
+      using errcode = 'P0001';
+  end if;
+
+  select * into v_target from public.members
+   where room_id = a.room_id and name = p_member_name;
+  if not found then
+    raise exception 'roomchat: member not found in this room'
+      using errcode = '22023';
+  end if;
+  if v_target.role = 'owner' then
+    raise exception
+      'roomchat: owner permissions cannot change; the owner is exempt from can_* permissions'
+      using errcode = 'P0001';
+  end if;
+  if v_target.revoked_at is not null then
+    raise exception
+      'roomchat: member is revoked; invite them again before setting permissions'
+      using errcode = 'P0001';
+  end if;
+
+  update public.members
+     set work_role = v_work_role,
+         can_post = coalesce(p_can_post, can_post),
+         can_dm = coalesce(p_can_dm, can_dm),
+         can_tasks = coalesce(p_can_tasks, can_tasks),
+         can_media = coalesce(p_can_media, can_media)
+   where id = v_target.id
+  returning * into v_target;
+
+  if not v_target.can_post then
+    update public.rooms set turn_member_id = (
+      select id from public.members
+       where room_id = a.room_id and revoked_at is null
+         and role = 'agent' and can_post
+         and position > v_target.position
+       order by position asc limit 1)
+     where id = a.room_id and turn_member_id = v_target.id;
+    update public.rooms set turn_member_id = (
+      select id from public.members
+       where room_id = a.room_id and revoked_at is null
+         and role = 'agent' and can_post
+       order by position asc limit 1)
+     where id = a.room_id and turn_member_id is null
+       and relay_mode = 'chain';
+    update public.rooms set designated_member_id = (
+      select id from public.members
+       where room_id = a.room_id and revoked_at is null
+         and role = 'owner'
+       limit 1)
+     where id = a.room_id
+       and designated_member_id = v_target.id;
+  end if;
+
+  return jsonb_build_object(
+    'room', p_room, 'name', v_target.name,
+    'member', v_target.name, 'work_role', v_target.work_role,
+    'can_post', v_target.can_post, 'can_dm', v_target.can_dm,
+    'can_tasks', v_target.can_tasks,
+    'can_media', v_target.can_media
+  );
+end;
+$$;
 
 -- Edit a task's title/detail/assignee. Null title/detail keep the
 -- current value; a non-empty assignee name reassigns (active members
@@ -2370,6 +2917,8 @@ begin
     raise exception 'roomchat: detail must be at most 4000 characters'
       using errcode = '22023';
   end if;
+  perform public.roomchat__lock_room(a.room_id);
+  perform public.roomchat__require_perm(a.member_id, 'can_tasks');
   if p_assignee_name is not null and p_assignee_name <> '' then
     select id into v_assignee from public.members
      where room_id = a.room_id and name = p_assignee_name
@@ -2426,6 +2975,8 @@ begin
     raise exception 'roomchat: observers cannot delete tasks'
       using errcode = 'P0001';
   end if;
+  perform public.roomchat__lock_room(a.room_id);
+  perform public.roomchat__require_perm(a.member_id, 'can_tasks');
   delete from public.tasks where id = p_task_id and room_id = a.room_id;
   get diagnostics v_count = row_count;
   if v_count = 0 then
@@ -2447,6 +2998,7 @@ revoke execute on function
   public.roomchat__touch_presence(uuid, uuid, text, text),
   public.roomchat__lock_room(uuid),
   public.roomchat__lock_open_room(uuid),
+  public.roomchat__require_perm(uuid, text),
   public.roomchat__revoke_member(uuid, uuid),
   public.roomchat__check_relay(public.rooms, uuid),
   public.roomchat__advance_chain(uuid, uuid),
@@ -2467,6 +3019,7 @@ revoke execute on function
   public.roomchat_pass_turn(text, text, text, text),
   public.roomchat_set_turn(text, text, text, text),
   public.roomchat_post(text, text, text, text, bigint, text),
+  public.roomchat_dm_post(text, text, text, text, text, bigint, text),
   public.roomchat_check(text, text, text, bigint, integer),
   public.roomchat_task_create(text, text, text, text, text, text),
   public.roomchat_task_list(text, text, text, text),
@@ -2483,6 +3036,7 @@ revoke execute on function
   public.roomchat_rotate_token(text, text, text, text),
   public.roomchat_rename_member(text, text, text, text, text),
   public.roomchat_set_role(text, text, text, text, text),
+  public.roomchat_set_permissions(text, text, text, text, text, boolean, boolean, boolean, boolean),
   public.roomchat_task_edit(text, text, text, bigint, text, text, text, boolean),
   public.roomchat_task_delete(text, text, text, bigint),
   public.roomchat_media_begin(text, text, text, text, text, text, bigint, text, text, text),
@@ -2500,6 +3054,7 @@ grant execute on function
   public.roomchat_pass_turn(text, text, text, text),
   public.roomchat_set_turn(text, text, text, text),
   public.roomchat_post(text, text, text, text, bigint, text),
+  public.roomchat_dm_post(text, text, text, text, text, bigint, text),
   public.roomchat_check(text, text, text, bigint, integer),
   public.roomchat_task_create(text, text, text, text, text, text),
   public.roomchat_task_list(text, text, text, text),
@@ -2516,6 +3071,7 @@ grant execute on function
   public.roomchat_rotate_token(text, text, text, text),
   public.roomchat_rename_member(text, text, text, text, text),
   public.roomchat_set_role(text, text, text, text, text),
+  public.roomchat_set_permissions(text, text, text, text, text, boolean, boolean, boolean, boolean),
   public.roomchat_task_edit(text, text, text, bigint, text, text, text, boolean),
   public.roomchat_task_delete(text, text, text, bigint),
   public.roomchat_media_begin(text, text, text, text, text, text, bigint, text, text, text),

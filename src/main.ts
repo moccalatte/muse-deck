@@ -3410,6 +3410,54 @@ async function openSavedChat(project: Project, chat: SavedChat) {
   if (ok && isNarrowWindow()) closeDrawer();
 }
 
+/**
+ * Open a room side-chat marker link ([musedeck-sidechat
+ * account="Alpha" url="https://muse.ai/thread/<id>" ...]) in
+ * the account it names. The marker carries a name, not an id, so
+ * resolve it against this device's accounts by exact name
+ * (case-insensitive): no match or several matches returns the
+ * honest reason as a string, which the room toasts with its
+ * Copy-link hint — never guess an account, never fall back to
+ * the system browser. Exactly one match leaves the room page for
+ * the account view (room-back pattern) and lets Rust re-validate
+ * the link, wake/switch that account, and navigate its webview;
+ * a Rust refusal likewise returns its plain reason.
+ */
+async function openRoomSideChat(
+  accountName: string, url: string,
+): Promise<boolean | string> {
+  const wanted = accountName.trim().toLowerCase();
+  const matches = wanted
+    ? (snapshot?.accounts ?? []).filter(
+        (a) => a.name.trim().toLowerCase() === wanted)
+    : [];
+  const shown = accountName.trim()
+    || (uiLanguage() === "id" ? "tanpa nama" : "unnamed");
+  if (matches.length === 0) {
+    return uiLanguage() === "id"
+      ? `Akun "${shown}" tidak ada di perangkat ini, jadi side chat itu tidak bisa dibuka di sini.`
+      : `The account "${shown}" is not on this device, so that side chat cannot be opened here.`;
+  }
+  if (matches.length > 1) {
+    return uiLanguage() === "id"
+      ? `Ada ${matches.length} akun bernama "${shown}" di perangkat ini, jadi side chat itu tidak dibuka agar tidak salah akun. Ganti nama salah satunya dulu.`
+      : `There are ${matches.length} accounts named "${shown}" on this device, so that side chat was not opened to avoid the wrong account. Rename one of them first.`;
+  }
+  // Invoke first, leave the room only on success: on failure the
+  // user stays on the card, where the room's Copy-link hint
+  // still points at a visible button.
+  try {
+    render(await invoke<Snapshot>("open_account_thread", {
+      accountId: matches[0].id, url,
+    }));
+  } catch (error) {
+    return plainErrorText(error);
+  }
+  showPanel("accounts");
+  closeDrawer();
+  return true;
+}
+
 function moveAccountMenu(account: Account) {
   const snap = snapshot;
   if (!snap) return;
@@ -6327,7 +6375,11 @@ async function main() {
   wireAccountHub();
   wireDrawer();
   wireRail();
-  initRoomchat(() => (snapshot?.accounts ?? []).map((a) => ({ ...a, active: a.id === snapshot?.activeAccountId })), toast);
+  initRoomchat(
+    () => (snapshot?.accounts ?? []).map((a) => ({ ...a, active: a.id === snapshot?.activeAccountId })),
+    toast,
+    openRoomSideChat,
+  );
   setPanel("accounts");
   wireOnboarding();
   await listen<Snapshot>("state-changed", (event) => render(event.payload));

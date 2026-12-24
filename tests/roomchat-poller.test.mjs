@@ -106,7 +106,8 @@ assert.match(kt, /fun quoteExcerpt/);
 assert.match(main, /requestPinShortcut/);
 assert.match(main, /EXTRA_OPEN_ACCOUNT_ID|open_account_id/);
 assert.match(main, /Tambahkan ke layar utama|Add to Home screen/);
-assert.match(main, /"p_reply_to" to if \(replyToId > 0L\)/);
+assert.match(main, /val replyParam = if \(replyToId > 0L &&\s*replyChannelPeer == dmPeer/);
+assert.match(main, /"p_reply_to" to replyParam/);
 ok("Android: polling window, templates, quote send, home shortcut");
 
 // Desktop quote UI wired to real reply_to, never body-prefix faking.

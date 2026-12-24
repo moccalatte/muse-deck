@@ -232,11 +232,15 @@ class RoomchatTest {
         assertEquals(25, MAX_ATTACHMENT_MB)
         assertEquals(8, MAX_IMAGE_ATTACHMENT_MB)
         val noteId = attachmentLimitNote(indonesian = true)
+        assertTrue(noteId.contains("musedeck-sidechat"))
+        assertTrue(noteId.contains("Buka side chat"))
         assertTrue(noteId.contains("maks 25 MB"))
         assertTrue(noteId.contains("gambar maks 8 MB"))
         assertTrue(noteId.contains("Google Drive"))
         assertTrue(noteId.contains("link-nya di room"))
         val noteEn = attachmentLimitNote(indonesian = false)
+        assertTrue(noteEn.contains("musedeck-sidechat"))
+        assertTrue(noteEn.contains("Open side chat"))
         assertTrue(noteEn.contains("up to 25 MB"))
         assertTrue(noteEn.contains("images up to 8 MB"))
         assertTrue(noteEn.contains("Google Drive"))
@@ -259,11 +263,16 @@ class RoomchatTest {
         )
         assertTrue(fileId.contains("lebih dari 25 MB"))
         assertTrue(fileId.contains("link-nya di room"))
+        assertTrue(fileId.contains("musedeck-sidechat"))
+        assertTrue(
+            fileId.contains("https://muse.ai/thread/<id>")
+        )
         val fileEn = attachmentTooBigMessage(
             "video.mp4", image = false, indonesian = false
         )
         assertTrue(fileEn.contains("file over 25 MB"))
         assertTrue(fileEn.contains("send its link in the room"))
+        assertTrue(fileEn.contains("musedeck-sidechat"))
 
         assertTrue(
             attachmentDownloadTooBigMessage("x.zip", true)
@@ -921,6 +930,537 @@ class RoomchatTest {
         assertEquals(8000, parsedLong?.messages?.get(0)?.body?.length)
         assertTrue(
             parsedLong?.messages?.get(0)?.bodyTruncated == true
+        )
+    }
+
+    @Test
+    fun `member permissions parse with old-schema defaults`() {
+        // Old schema: no fields at all -> everything allowed.
+        val old = parseMemberPermissions(
+            JSONObject("{\"name\":\"Sari\",\"role\":\"agent\"}")
+        )
+        assertEquals("", old.workRole)
+        assertTrue(old.canPost && old.canDm)
+        assertTrue(old.canTasks && old.canMedia)
+        assertEquals(
+            MemberPermissions(), parseMemberPermissions(null)
+        )
+        // New schema: explicit switches + work role.
+        val perms = parseMemberPermissions(
+            JSONObject(
+                "{\"name\":\"Sari\",\"work_role\":\" reviewer  senior \"," +
+                    "\"can_post\":false,\"can_dm\":true," +
+                    "\"can_tasks\":false,\"can_media\":false}"
+            )
+        )
+        assertEquals("reviewer senior", perms.workRole)
+        assertFalse(perms.canPost)
+        assertTrue(perms.canDm)
+        assertFalse(perms.canTasks)
+        assertFalse(perms.canMedia)
+        assertEquals(
+            listOf("post", "tasks", "media"),
+            limitedPermissionKeys(perms)
+        )
+        // Null flags are absent; garbage flags deny, never open.
+        val weird = parseMemberPermissions(
+            JSONObject(
+                "{\"can_post\":null,\"can_dm\":\"false\"," +
+                    "\"can_tasks\":\"maybe\",\"can_media\":0}"
+            )
+        )
+        assertTrue(weird.canPost)
+        assertFalse(weird.canDm)
+        assertFalse(weird.canTasks)
+        assertFalse(weird.canMedia)
+        assertEquals("lead", normalizeWorkRole("  lead  "))
+        assertEquals("", normalizeWorkRole(null))
+        // Server cap is 40 chars, no control characters.
+        assertEquals(40, WORK_ROLE_MAX)
+        assertEquals(
+            "x".repeat(40), normalizeWorkRole("x".repeat(41))
+        )
+        assertEquals(
+            "x".repeat(40), normalizeWorkRole("x".repeat(100))
+        )
+        assertEquals("a b", normalizeWorkRole("a\u0001b"))
+        assertEquals("a b", normalizeWorkRole("a\tb"))
+    }
+
+    @Test
+    fun `permission gate closed observer then switches`() {
+        val none = MemberPermissions(
+            canPost = false, canDm = false,
+            canTasks = false, canMedia = false
+        )
+        val all = MemberPermissions()
+        for (action in RoomPermissionAction.values()) {
+            assertEquals(
+                PermissionBlock.NONE,
+                permissionBlock("agent", false, all, action)
+            )
+            assertEquals(
+                PermissionBlock.CLOSED,
+                permissionBlock("owner", true, all, action)
+            )
+            // Observer read-only outranks every switch.
+            assertEquals(
+                PermissionBlock.OBSERVER,
+                permissionBlock("observer", false, all, action)
+            )
+        }
+        assertEquals(
+            PermissionBlock.NO_POST,
+            permissionBlock(
+                "agent", false, none, RoomPermissionAction.POST
+            )
+        )
+        assertEquals(
+            PermissionBlock.NO_DM,
+            permissionBlock(
+                "agent", false, none, RoomPermissionAction.DM
+            )
+        )
+        assertEquals(
+            PermissionBlock.NO_TASKS,
+            permissionBlock(
+                "agent", false, none, RoomPermissionAction.TASKS
+            )
+        )
+        assertEquals(
+            PermissionBlock.NO_MEDIA,
+            permissionBlock(
+                "agent", false, none, RoomPermissionAction.MEDIA
+            )
+        )
+        // Switches are independent: no post still allows DM.
+        val noPost = MemberPermissions(canPost = false)
+        assertEquals(
+            PermissionBlock.NONE,
+            permissionBlock(
+                "agent", false, noPost, RoomPermissionAction.DM
+            )
+        )
+        // New-schema-only actions gate on the old schema.
+        assertTrue(oldSchemaBlocks("dm_post", oldSchema = true))
+        assertTrue(
+            oldSchemaBlocks("set_permissions", oldSchema = true)
+        )
+        assertFalse(oldSchemaBlocks("dm_post", oldSchema = false))
+    }
+
+    @Test
+    fun `dm channel filter hides other channels and foreign dms`() {
+        fun msg(from: String, dmTo: String?): JSONObject {
+            val obj = JSONObject()
+                .put("id", 1L).put("from", from).put("body", "halo")
+            if (dmTo != null) obj.put("dm_to", dmTo)
+            return obj
+        }
+        val roomMsg = msg("Sari", null)
+        val dmOut = msg("Budi", "Sari")
+        val dmIn = msg("Sari", "Budi")
+        val foreign = msg("Sari", "Rina")
+        val blankDm = msg("Sari", "  ")
+        // Room channel: only room messages.
+        assertTrue(messageInChannel(roomMsg, "Budi", null))
+        assertTrue(messageInChannel(blankDm, "Budi", null))
+        assertFalse(messageInChannel(dmOut, "Budi", null))
+        assertFalse(messageInChannel(dmIn, "Budi", null))
+        assertFalse(messageInChannel(foreign, "Budi", null))
+        // DM Sari channel: both directions, nothing else.
+        assertTrue(messageInChannel(dmOut, "Budi", "Sari"))
+        assertTrue(messageInChannel(dmIn, "Budi", "Sari"))
+        assertFalse(messageInChannel(roomMsg, "Budi", "Sari"))
+        assertFalse(messageInChannel(foreign, "Budi", "Sari"))
+        assertFalse(messageInChannel(dmIn, "Budi", "Rina"))
+        // Quote stays in its own channel.
+        assertTrue(quoteInSameChannel("Sari", "Budi", "Budi", "Sari"))
+        assertFalse(quoteInSameChannel("Sari", "Budi", "Budi", null))
+        assertFalse(quoteInSameChannel("Sari", null, "Budi", "Sari"))
+        assertTrue(quoteInSameChannel("Sari", null, "Budi", null))
+        // DM action: not self, not revoked, not blank.
+        assertTrue(canDmMember("Budi", "Sari", revoked = false))
+        assertFalse(canDmMember("Budi", "Budi", revoked = false))
+        assertFalse(canDmMember("Budi", "Sari", revoked = true))
+        assertFalse(canDmMember("Budi", "", revoked = false))
+        // Message fields: absent dm_to is room, work role trims.
+        assertNull(messageDmTo(roomMsg))
+        assertEquals("Sari", messageDmTo(dmOut))
+        assertEquals(
+            "reviewer",
+            messageFromWorkRole(
+                JSONObject("{\"from_work_role\":\" reviewer \"}")
+            )
+        )
+        assertEquals("", messageFromWorkRole(roomMsg))
+    }
+
+    @Test
+    fun `export includes dm_to and import skips dms counted`() {
+        val messages = listOf(
+            JSONObject(
+                "{\"id\":1,\"from\":\"Sari\",\"body\":\"room halo\"," +
+                    "\"created_at\":\"2026-12-23T00:00:00Z\"}"
+            ),
+            JSONObject(
+                "{\"id\":2,\"from\":\"Budi\",\"body\":\"rahasia\"," +
+                    "\"dm_to\":\"Sari\"," +
+                    "\"from_work_role\":\"lead\"," +
+                    "\"created_at\":\"2026-12-23T00:01:00Z\"}"
+            )
+        )
+        val json = buildRoomExportJson(
+            "tim-a-x", "Tim", "parallel", "2026-12-23T01:00:00Z",
+            null, null, messages
+        )
+        assertTrue(json.contains("\"dm_to\": \"Sari\""))
+        assertTrue(json.contains("\"from_work_role\": \"lead\""))
+        val back = parseRoomExport(json)
+        assertEquals(1, back?.messages?.size)
+        assertEquals("room halo", back?.messages?.get(0)?.body)
+        assertEquals(1, back?.skippedDmCount)
+
+        val md = buildRoomExportMarkdown(
+            "Tim", "2026-12-23T01:00:00Z", messages
+        )
+        assertTrue(md.contains("DM → Sari"))
+        val mdBack = parseRoomExport(md)
+        assertEquals(1, mdBack?.messages?.size)
+        assertEquals("room halo", mdBack?.messages?.get(0)?.body)
+        assertEquals(1, mdBack?.skippedDmCount)
+
+        // All-DM file parses as empty + count, not an error and
+        // never as room messages.
+        val onlyDm = parseRoomExport(
+            buildRoomExportJson(
+                "tim-a-x", "Tim", "parallel",
+                "2026-12-23T01:00:00Z", null, null,
+                listOf(messages[1])
+            )
+        )
+        assertEquals(0, onlyDm?.messages?.size)
+        assertEquals(1, onlyDm?.skippedDmCount)
+        // Malformed dm_to type is rejected, not guessed.
+        assertNull(
+            parseRoomExport(
+                "{\"app\":\"muse-deck\",\"kind\":\"roomchat-export\"," +
+                    "\"version\":1,\"room\":\"Tim\",\"messages\":[" +
+                    "{\"from\":\"Sari\",\"body\":\"x\",\"dm_to\":5}]}"
+            )
+        )
+    }
+
+    @Test
+    fun `member permissions merge across presence and info`() {
+        val presence = org.json.JSONArray(
+            "[{\"name\":\"Sari\",\"role\":\"agent\"," +
+                "\"can_dm\":true}," +
+                "{\"name\":\"Budi\",\"role\":\"owner\"}]"
+        )
+        val info = org.json.JSONArray(
+            "[{\"name\":\"Sari\",\"work_role\":\"reviewer\"," +
+                "\"can_post\":false,\"can_dm\":false}]"
+        )
+        val merged = mergeMemberPermissions(presence, info)
+        val sari = parseMemberPermissions(
+            merged.optJSONObject(0)
+        )
+        assertEquals("reviewer", sari.workRole)
+        assertFalse(sari.canPost)
+        // Presence wins where both carry the field.
+        assertTrue(sari.canDm)
+        assertEquals(
+            MemberPermissions(),
+            parseMemberPermissions(merged.optJSONObject(1))
+        )
+        // No info members: presence passes through untouched.
+        assertEquals(
+            presence.toString(),
+            mergeMemberPermissions(presence, null).toString()
+        )
+    }
+
+    @Test
+    fun `dm drafts survive saved-room round-trip per peer`() {
+        val room = SavedRoom(
+            slug = "tim-a-x", draft = "draft room",
+            dmDrafts = mutableMapOf(
+                "Sari" to "draft dm sari", "Rina" to ""
+            )
+        )
+        val back = savedRoomsFromJson(savedRoomsToJson(listOf(room)))
+        assertEquals("draft room", back[0].draft)
+        assertEquals("draft dm sari", back[0].dmDrafts["Sari"])
+        // Empty DM drafts are not persisted as noise.
+        assertFalse(back[0].dmDrafts.containsKey("Rina"))
+        // Old saved rooms without dmDrafts still load.
+        val old = savedRoomsFromJson(
+            "[{\"slug\":\"lama-x\",\"draft\":\"halo\"}]"
+        )
+        assertEquals("halo", old[0].draft)
+        assertTrue(old[0].dmDrafts.isEmpty())
+    }
+
+    @Test
+    fun `owner exempt from can switches like server`() {
+        val none = MemberPermissions(
+            canPost = false, canDm = false,
+            canTasks = false, canMedia = false
+        )
+        for (action in RoomPermissionAction.values()) {
+            // Stale can_*=false on the owner row locks nothing.
+            assertEquals(
+                PermissionBlock.NONE,
+                permissionBlock("owner", false, none, action)
+            )
+            // Closed still blocks the owner (server locks all).
+            assertEquals(
+                PermissionBlock.CLOSED,
+                permissionBlock("owner", true, none, action)
+            )
+        }
+        // Permissions dialog: hidden for owner target (incl.
+        // my own owner row) and revoked, shown for members.
+        assertFalse(canEditMemberPermissions(true, "owner", false))
+        assertFalse(canEditMemberPermissions(true, "agent", true))
+        assertFalse(canEditMemberPermissions(true, "observer", true))
+        assertFalse(canEditMemberPermissions(false, "agent", false))
+        assertTrue(canEditMemberPermissions(true, "agent", false))
+        assertTrue(canEditMemberPermissions(true, "observer", false))
+    }
+
+    @Test
+    fun `dm peer gate observer can_dm gone owner exempt`() {
+        val noDm = MemberPermissions(canDm = false)
+        val ok = MemberPermissions()
+        // Observer peer: read-only, cannot reply -> gated.
+        assertEquals(
+            DmPeerBlock.OBSERVER,
+            dmPeerBlock(true, "observer", false, ok)
+        )
+        // Observer outranks can_dm (the real cause).
+        assertEquals(
+            DmPeerBlock.OBSERVER,
+            dmPeerBlock(true, "observer", false, noDm)
+        )
+        // Peer can_dm off: server rejects both-sides check.
+        assertEquals(
+            DmPeerBlock.NO_DM,
+            dmPeerBlock(true, "agent", false, noDm)
+        )
+        // Owner peer exempt from can_dm, like the server.
+        assertEquals(
+            DmPeerBlock.NONE,
+            dmPeerBlock(true, "owner", false, noDm)
+        )
+        assertEquals(
+            DmPeerBlock.GONE,
+            dmPeerBlock(true, "agent", true, ok)
+        )
+        assertEquals(
+            DmPeerBlock.NONE,
+            dmPeerBlock(true, "agent", false, ok)
+        )
+        // Member list not loaded: unknown never blocks.
+        assertEquals(
+            DmPeerBlock.NONE,
+            dmPeerBlock(false, "observer", true, noDm)
+        )
+    }
+
+    @Test
+    fun `media caption needs can_post file needs can_media`() {
+        val mediaOnly = MemberPermissions(canPost = false)
+        val postOnly = MemberPermissions(canMedia = false)
+        val none = MemberPermissions(
+            canPost = false, canMedia = false
+        )
+        // File alone under can_media, caption needs can_post.
+        assertEquals(
+            PermissionBlock.NONE,
+            mediaCaptionBlock("agent", false, mediaOnly, "")
+        )
+        assertEquals(
+            PermissionBlock.NONE,
+            mediaCaptionBlock("agent", false, mediaOnly, "  ")
+        )
+        assertEquals(
+            PermissionBlock.NO_POST,
+            mediaCaptionBlock("agent", false, mediaOnly, "halo")
+        )
+        // can_post alone never sends a file.
+        assertEquals(
+            PermissionBlock.NO_MEDIA,
+            mediaCaptionBlock("agent", false, postOnly, "")
+        )
+        assertEquals(
+            PermissionBlock.NO_MEDIA,
+            mediaCaptionBlock("agent", false, postOnly, "halo")
+        )
+        assertEquals(
+            PermissionBlock.NO_MEDIA,
+            mediaCaptionBlock("agent", false, none, "halo")
+        )
+        // Owner exempt; closed/observer still win.
+        assertEquals(
+            PermissionBlock.NONE,
+            mediaCaptionBlock("owner", false, none, "halo")
+        )
+        assertEquals(
+            PermissionBlock.CLOSED,
+            mediaCaptionBlock("owner", true, none, "halo")
+        )
+        assertEquals(
+            PermissionBlock.OBSERVER,
+            mediaCaptionBlock("observer", false, mediaOnly, "")
+        )
+        // Quote: same-channel (room) blocks, DM quote ignored.
+        assertTrue(mediaQuoteBlocks(5L, null))
+        assertFalse(mediaQuoteBlocks(5L, "Sari"))
+        assertFalse(mediaQuoteBlocks(0L, null))
+        assertFalse(mediaQuoteBlocks(0L, "Sari"))
+    }
+
+    @Test
+    fun `rename peer remaps cached dm history`() {
+        val messages = mutableListOf(
+            JSONObject(
+                "{\"id\":1,\"from\":\"Sari\",\"body\":\"hai\"," +
+                    "\"dm_to\":\"Budi\"}"
+            ),
+            JSONObject(
+                "{\"id\":2,\"from\":\"Budi\",\"body\":\"balas\"," +
+                    "\"dm_to\":\"Sari\"," +
+                    "\"reply_to_from\":\"Sari\"}"
+            ),
+            JSONObject(
+                "{\"id\":3,\"from\":\"Rina\",\"body\":\"room\"}"
+            )
+        )
+        // Before: cached DM lives in the old peer channel.
+        assertTrue(messageInChannel(messages[0], "Budi", "Sari"))
+        assertEquals(
+            2, remapRenamedMember(messages, "Sari", "SariBaru")
+        )
+        // After rename the same cache shows in the new channel.
+        assertTrue(
+            messageInChannel(messages[0], "Budi", "SariBaru")
+        )
+        assertTrue(
+            messageInChannel(messages[1], "Budi", "SariBaru")
+        )
+        assertFalse(messageInChannel(messages[0], "Budi", "Sari"))
+        assertFalse(messageInChannel(messages[0], "Budi", null))
+        assertEquals(
+            "SariBaru", messages[1].optString("reply_to_from")
+        )
+        assertEquals("Rina", messages[2].optString("from"))
+        // No-op renames change nothing.
+        assertEquals(0, remapRenamedMember(messages, "", "X"))
+        assertEquals(
+            0, remapRenamedMember(messages, "SariBaru", "SariBaru")
+        )
+    }
+
+    @Test
+    fun `side chat marker strict parse and account resolve`() {
+        val body = "file besar selesai di sini: " +
+            "[musedeck-sidechat account=\"Alpha\" " +
+            "url=\"https://muse.ai/thread/abc-123_X\" " +
+            "label=\"Laporan besar\"] terima kasih"
+        val links = parseSideChatLinks(body)
+        assertEquals(1, links.size)
+        assertEquals("Alpha", links[0].account)
+        assertEquals(
+            "https://muse.ai/thread/abc-123_X", links[0].url
+        )
+        assertEquals("Laporan besar", links[0].label)
+        assertEquals(
+            "[musedeck-sidechat",
+            body.substring(links[0].start, links[0].start + 18)
+        )
+        assertTrue(body.substring(links[0].end).contains("terima"))
+        // Empty label ok; two markers both parse, in order.
+        val two = parseSideChatLinks(
+            "[musedeck-sidechat account=\"Beta\" " +
+                "url=\"https://muse.ai/thread/t1\" label=\"\"] " +
+                "[musedeck-sidechat account=\"Alpha Beta\" " +
+                "url=\"https://muse.ai/thread/t2\" " +
+                "label=\"kedua\"]"
+        )
+        assertEquals(2, two.size)
+        assertEquals("", two[0].label)
+        assertEquals("Alpha Beta", two[1].account)
+        // Adversarial / broken markers stay plain text.
+        val broken = listOf(
+            // wrong host / look-alike / userinfo trick
+            "[musedeck-sidechat account=\"Alpha\" url=\"https://muse.ai.evil.example/thread/t1\" label=\"x\"]",
+            "[musedeck-sidechat account=\"Alpha\" url=\"https://muse.ai@evil.example/thread/t1\" label=\"x\"]",
+            "[musedeck-sidechat account=\"Alpha\" url=\"http://muse.ai/thread/t1\" label=\"x\"]",
+            "[musedeck-sidechat account=\"Alpha\" url=\"javascript:alert(1)\" label=\"x\"]",
+            // query / fragment / extra path / trailing slash
+            "[musedeck-sidechat account=\"Alpha\" url=\"https://muse.ai/thread/t1?x=1\" label=\"x\"]",
+            "[musedeck-sidechat account=\"Alpha\" url=\"https://muse.ai/thread/t1#frag\" label=\"x\"]",
+            "[musedeck-sidechat account=\"Alpha\" url=\"https://muse.ai/thread/t1/extra\" label=\"x\"]",
+            "[musedeck-sidechat account=\"Alpha\" url=\"https://muse.ai/thread/t1/\" label=\"x\"]",
+            "[musedeck-sidechat account=\"Alpha\" url=\"https://muse.ai/thread/\" label=\"x\"]",
+            "[musedeck-sidechat account=\"Alpha\" url=\"https://muse.ai/thread/new\" label=\"x\"]",
+            "[musedeck-sidechat account=\"Alpha\" url=\"https://muse.ai/chat/t1\" label=\"x\"]",
+            // reordered / extra / missing attributes, quotes
+            "[musedeck-sidechat url=\"https://muse.ai/thread/t1\" account=\"Alpha\" label=\"x\"]",
+            "[musedeck-sidechat account=\"Alpha\" url=\"https://muse.ai/thread/t1\" label=\"x\" extra=\"1\"]",
+            "[musedeck-sidechat account=\"Alpha\" url=\"https://muse.ai/thread/t1\"]",
+            "[musedeck-sidechat account='Alpha' url='https://muse.ai/thread/t1' label='x']",
+            "[musedeck-sidechat account=Alpha url=https://muse.ai/thread/t1 label=x]",
+            // empty / padded account, label quote injection
+            "[musedeck-sidechat account=\"\" url=\"https://muse.ai/thread/t1\" label=\"x\"]",
+            "[musedeck-sidechat account=\" Alpha\" url=\"https://muse.ai/thread/t1\" label=\"x\"]",
+            "[musedeck-sidechat account=\"Alpha\" url=\"https://muse.ai/thread/t1\" label=\"x\" onclick=\"evil\"]",
+            // uppercase scheme/host is not the exact marker
+            "[musedeck-sidechat account=\"Alpha\" url=\"HTTPS://MUSE.AI/thread/t1\" label=\"x\"]",
+            // no closing bracket / wrong marker name
+            "[musedeck-sidechat account=\"Alpha\" url=\"https://muse.ai/thread/t1\" label=\"x\"",
+            "[musedeck-side-chat account=\"Alpha\" url=\"https://muse.ai/thread/t1\" label=\"x\"]"
+        )
+        for (text in broken) {
+            assertTrue(
+                "must stay plain text: $text",
+                parseSideChatLinks(text).isEmpty()
+            )
+        }
+        assertTrue(parseSideChatLinks("halo biasa").isEmpty())
+        // Account resolution: exact, case-insensitive, unique.
+        val names = listOf("Alpha", "beta", "Gamma")
+        assertEquals(
+            SideChatAccountResolution(
+                SideChatAccountMatch.FOUND, 0
+            ),
+            resolveSideChatAccount(names, "alpha")
+        )
+        assertEquals(
+            SideChatAccountResolution(
+                SideChatAccountMatch.FOUND, 1
+            ),
+            resolveSideChatAccount(names, "BETA")
+        )
+        assertEquals(
+            SideChatAccountMatch.MISSING,
+            resolveSideChatAccount(names, "Delta").match
+        )
+        assertEquals(
+            SideChatAccountMatch.MISSING,
+            resolveSideChatAccount(names, "Alp").match
+        )
+        assertEquals(
+            SideChatAccountMatch.AMBIGUOUS,
+            resolveSideChatAccount(
+                listOf("Alpha", "ALPHA"), "alpha"
+            ).match
+        )
+        assertEquals(
+            SideChatAccountMatch.MISSING,
+            resolveSideChatAccount(names, "  ").match
         )
     }
 }

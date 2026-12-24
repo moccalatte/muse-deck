@@ -14,8 +14,11 @@ class RoomNotifyTest {
         from: String = "alpha",
         body: String = "halo",
         replyToFrom: String = "",
-        mediaName: String = ""
-    ) = RoomNotifyMessage(id, from, body, replyToFrom, mediaName)
+        mediaName: String = "",
+        dmTo: String = ""
+    ) = RoomNotifyMessage(
+        id, from, body, replyToFrom, mediaName, dmTo
+    )
 
     private fun readyState(cursor: Long = 10L) = RoomNotifyState(
         initialized = true, cursor = cursor
@@ -321,5 +324,245 @@ class RoomNotifyTest {
             val id = roomNotificationId(slug)
             assertTrue(id in 5000..6023)
         }
+    }
+
+    @Test
+    fun dmToMeIsMentionAndLabelledDm() {
+        // Mentions-only: a DM to me alerts without any @tag.
+        val decision = decideRoomNotifications(
+            readyState(),
+            listOf(msg(11, body = "halo dm", dmTo = "Dre")),
+            myName = "Dre",
+            mode = RoomNotifyMode.MENTIONS
+        )
+        assertEquals(listOf(11L), decision.notifyMessages.map { it.id })
+        assertEquals(1, decision.unreadDelta)
+        assertEquals(mapOf("alpha" to 1), decision.dmUnreadDeltaByPeer)
+        assertTrue(roomMessageMentionsMe("halo", "", "Dre", "Dre"))
+        assertFalse(roomMessageMentionsMe("halo", "", "Dre", "beta"))
+        // Labelled DM in title and body lines.
+        assertEquals(
+            "DM alpha · Tim",
+            roomNotifyTitle(
+                "Tim", listOf(msg(11, dmTo = "Dre")), true
+            )
+        )
+        assertEquals(
+            listOf("DM alpha: halo dm"),
+            roomNotifyBodyLines(
+                listOf(msg(11, body = "halo dm", dmTo = "Dre")), true
+            )
+        )
+        val burst = roomNotifyTitle(
+            "Tim",
+            listOf(msg(11), msg(12, dmTo = "Dre")),
+            false
+        )
+        assertTrue(burst.contains("DM"))
+        // Muted still mutes the alert, unread DM still counts.
+        val muted = decideRoomNotifications(
+            readyState(),
+            listOf(msg(11, dmTo = "Dre")),
+            myName = "Dre",
+            mode = RoomNotifyMode.MUTED
+        )
+        assertTrue(muted.notifyMessages.isEmpty())
+        assertEquals(1, muted.unreadDelta)
+        assertEquals(mapOf("alpha" to 1), muted.dmUnreadDeltaByPeer)
+    }
+
+    @Test
+    fun thirdPartyDmNeverNotifiesOrCounts() {
+        val decision = decideRoomNotifications(
+            readyState(),
+            listOf(
+                msg(11, from = "alpha", dmTo = "beta"),
+                msg(12, from = "Dre", dmTo = "alpha"),
+                msg(13, from = "beta", body = "room")
+            ),
+            myName = "Dre",
+            mode = RoomNotifyMode.ALL
+        )
+        // Cursor advances past all; only the room post counts.
+        assertEquals(13L, decision.newCursor)
+        assertEquals(listOf(13L), decision.notifyMessages.map { it.id })
+        assertEquals(1, decision.unreadDelta)
+        assertTrue(decision.dmUnreadDeltaByPeer.isEmpty())
+    }
+
+    @Test
+    fun viewingRoomChannelDoesNotSwallowDm() {
+        val batch = listOf(
+            msg(11, body = "room post"),
+            msg(12, body = "dm rahasia", dmTo = "Dre")
+        )
+        // Looking at the room channel: room post seen, DM not.
+        val viewingRoom = decideRoomNotifications(
+            readyState(), batch, myName = "Dre",
+            mode = RoomNotifyMode.ALL,
+            viewing = true, viewingDmPeer = null
+        )
+        assertEquals(
+            listOf(12L), viewingRoom.notifyMessages.map { it.id }
+        )
+        assertEquals(1, viewingRoom.unreadDelta)
+        assertEquals(
+            mapOf("alpha" to 1), viewingRoom.dmUnreadDeltaByPeer
+        )
+        // Looking at alpha's DM: that DM seen, room post and
+        // another peer's DM stay unread + alerting.
+        val viewingDm = decideRoomNotifications(
+            readyState(),
+            batch + msg(13, from = "beta", dmTo = "Dre"),
+            myName = "Dre",
+            mode = RoomNotifyMode.ALL,
+            viewing = true, viewingDmPeer = "alpha"
+        )
+        assertEquals(
+            listOf(11L, 13L), viewingDm.notifyMessages.map { it.id }
+        )
+        assertEquals(2, viewingDm.unreadDelta)
+        assertEquals(
+            mapOf("beta" to 1), viewingDm.dmUnreadDeltaByPeer
+        )
+    }
+
+    @Test
+    fun seenWatermarksSurviveLeavingTheChannel() {
+        val state = readyState().apply {
+            seenRoomUpTo = 12L
+        }
+        val decision = decideRoomNotifications(
+            state,
+            listOf(
+                msg(11, body = "sudah dilihat"),
+                msg(12, body = "juga dilihat"),
+                msg(13, body = "dm belum dibuka", dmTo = "Dre")
+            ),
+            myName = "Dre",
+            mode = RoomNotifyMode.MENTIONS
+        )
+        assertEquals(listOf(13L), decision.notifyMessages.map { it.id })
+        assertEquals(1, decision.unreadDelta)
+        // DM watermark for that peer: nothing resurrects.
+        state.seenDmUpToByPeer["alpha"] = 13L
+        val again = decideRoomNotifications(
+            state,
+            listOf(msg(13, dmTo = "Dre")),
+            myName = "Dre",
+            mode = RoomNotifyMode.ALL
+        )
+        assertTrue(again.notifyMessages.isEmpty())
+        assertEquals(0, again.unreadDelta)
+    }
+
+    @Test
+    fun channelReadKeepsUnreadDmUntilOpened() {
+        val state = RoomNotifyState(
+            initialized = true, cursor = 20, unread = 3,
+            dmUnreadByPeer = mutableMapOf("alpha" to 2)
+        )
+        // Reading the room channel clears only its portion.
+        assertTrue(applyChannelRead(state, null, 20L))
+        assertEquals(2, state.unread)
+        assertEquals(2, state.dmUnreadTotal())
+        assertEquals(20L, state.seenRoomUpTo)
+        // Cursor untouched: engine still accounts other channels.
+        assertEquals(20L, state.cursor)
+        // Re-reading the same channel is a no-op.
+        assertFalse(applyChannelRead(state, null, 20L))
+        // Opening alpha's DM clears exactly that unread.
+        assertTrue(applyChannelRead(state, "alpha", 20L))
+        assertEquals(0, state.unread)
+        assertTrue(state.dmUnreadByPeer.isEmpty())
+        // Whole-room explicit read clears DMs too.
+        state.unread = 2
+        state.dmUnreadByPeer["beta"] = 2
+        assertTrue(applyAllChannelsRead(state))
+        assertEquals(0, state.unread)
+        assertTrue(state.dmUnreadByPeer.isEmpty())
+        // Uninitialized stays uninitialized (history baselines).
+        val fresh = RoomNotifyState()
+        applyChannelRead(fresh, null, 99L)
+        assertFalse(fresh.initialized)
+        assertEquals(0L, fresh.cursor)
+    }
+
+    @Test
+    fun dmStateJsonRoundTripAndClamp() {
+        val states = mapOf(
+            "tim-abc" to RoomNotifyState(
+                initialized = true, cursor = 42, unread = 3,
+                seenRoomUpTo = 40,
+                dmUnreadByPeer = mutableMapOf("alpha" to 2),
+                seenDmUpToByPeer = mutableMapOf("beta" to 41L)
+            )
+        )
+        val back = roomNotifyStatesFromJson(
+            roomNotifyStatesToJson(states)
+        )
+        assertEquals(states["tim-abc"], back["tim-abc"])
+        // Corrupt DM map cannot inflate unread past the total.
+        val clamped = roomNotifyStatesFromJson(
+            "{\"a\":{\"unread\":1," +
+                "\"dmUnreadByPeer\":{\"alpha\":50}}}"
+        )
+        assertEquals(1, clamped["a"]!!.dmUnreadTotal())
+        assertEquals(0, clamped["a"]!!.roomUnread())
+    }
+
+    @Test
+    fun messageJsonParsesDmTo() {
+        val dm = roomNotifyMessageFromJson(
+            JSONObject(
+                "{\"id\":7,\"from\":\"alpha\"," +
+                    "\"body\":\"hai\",\"dm_to\":\"Dre\"}"
+            )
+        )
+        assertEquals("Dre", dm!!.dmTo)
+        assertTrue(dm.isDmToMe("Dre"))
+        assertFalse(dm.isThirdPartyDm("Dre"))
+        val room = roomNotifyMessageFromJson(
+            JSONObject(
+                "{\"id\":8,\"from\":\"alpha\"," +
+                    "\"body\":\"hai\",\"dm_to\":null}"
+            )
+        )
+        assertEquals("", room!!.dmTo)
+        val legacy = roomNotifyMessageFromJson(
+            JSONObject(
+                "{\"id\":9,\"from\":\"alpha\",\"body\":\"hai\"}"
+            )
+        )
+        assertEquals("", legacy!!.dmTo)
+        val foreign = roomNotifyMessageFromJson(
+            JSONObject(
+                "{\"id\":10,\"from\":\"alpha\"," +
+                    "\"body\":\"hai\",\"dm_to\":\"beta\"}"
+            )
+        )
+        assertTrue(foreign!!.isThirdPartyDm("Dre"))
+    }
+
+    @Test
+    fun renamePeerRemapsDmUnreadState() {
+        val state = RoomNotifyState(
+            initialized = true, cursor = 20, unread = 3,
+            dmUnreadByPeer = mutableMapOf(
+                "Sari" to 2, "SariBaru" to 1
+            ),
+            seenDmUpToByPeer = mutableMapOf("Sari" to 18L)
+        )
+        assertTrue(
+            remapRenamedPeerInState(state, "Sari", "SariBaru")
+        )
+        assertEquals(mapOf("SariBaru" to 3), state.dmUnreadByPeer)
+        assertEquals(18L, state.seenDmUpToByPeer["SariBaru"])
+        // Opening the renamed DM now clears its unread.
+        assertTrue(applyChannelRead(state, "SariBaru", 20L))
+        assertEquals(0, state.unread)
+        assertFalse(
+            remapRenamedPeerInState(state, "Sari", "Sari")
+        )
     }
 }

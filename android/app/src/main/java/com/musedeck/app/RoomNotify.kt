@@ -66,8 +66,33 @@ data class RoomNotifyState(
     var unread: Int = 0,
     var override: RoomNotifyOverride = RoomNotifyOverride.INHERIT,
     var lastNotifyMs: Long = 0L,
-    var lastNotifiedId: Long = 0L
-)
+    var lastNotifiedId: Long = 0L,
+    /**
+     * Highest message id the user has actually seen in the
+     * room channel. Separate from [cursor] (the notify
+     * engine's accounted-up-to id): viewing the room channel
+     * must never swallow a DM that arrived in the same batch,
+     * and viewing a DM must never swallow room messages.
+     */
+    var seenRoomUpTo: Long = 0L,
+    /** Unread DM count per peer; part of [unread], never extra. */
+    val dmUnreadByPeer: MutableMap<String, Int> = mutableMapOf(),
+    /** Highest seen id per DM peer channel. */
+    val seenDmUpToByPeer: MutableMap<String, Long> = mutableMapOf()
+) {
+    /** Total unread DMs across peers (subset of [unread]). */
+    fun dmUnreadTotal(): Int = dmUnreadByPeer.values.sum()
+
+    /** Unread room-channel portion of [unread]. */
+    fun roomUnread(): Int =
+        (unread - dmUnreadTotal()).coerceAtLeast(0)
+
+    /** Copy with independent maps (data-class copy shares them). */
+    fun deepCopy(): RoomNotifyState = copy(
+        dmUnreadByPeer = dmUnreadByPeer.toMutableMap(),
+        seenDmUpToByPeer = seenDmUpToByPeer.toMutableMap()
+    )
+}
 
 fun roomNotifyStatesToJson(
     states: Map<String, RoomNotifyState>
@@ -75,6 +100,18 @@ fun roomNotifyStatesToJson(
     val root = JSONObject()
     for ((slug, state) in states) {
         if (slug.isBlank()) continue
+        val dmUnread = JSONObject()
+        for ((peer, count) in state.dmUnreadByPeer) {
+            if (peer.isNotBlank() && count > 0) {
+                dmUnread.put(peer, count)
+            }
+        }
+        val seenDm = JSONObject()
+        for ((peer, upTo) in state.seenDmUpToByPeer) {
+            if (peer.isNotBlank() && upTo > 0L) {
+                seenDm.put(peer, upTo)
+            }
+        }
         root.put(
             slug,
             JSONObject()
@@ -84,6 +121,9 @@ fun roomNotifyStatesToJson(
                 .put("override", state.override.name)
                 .put("lastNotifyMs", state.lastNotifyMs)
                 .put("lastNotifiedId", state.lastNotifiedId)
+                .put("seenRoomUpTo", state.seenRoomUpTo)
+                .put("dmUnreadByPeer", dmUnread)
+                .put("seenDmUpToByPeer", seenDm)
         )
     }
     return root.toString()
@@ -105,18 +145,53 @@ fun roomNotifyStatesFromJson(
         val slug = keys.next()
         if (slug.isBlank()) continue
         val obj = root.optJSONObject(slug) ?: continue
+        val unread = obj.optInt("unread", 0)
+            .coerceIn(0, ROOM_NOTIFY_UNREAD_CAP)
+        // DM unread is a subset of unread: a corrupt/over-claiming
+        // map is clamped to the total, never inflates it.
+        val dmUnread = mutableMapOf<String, Int>()
+        val dmObj = obj.optJSONObject("dmUnreadByPeer")
+        if (dmObj != null) {
+            var remaining = unread
+            val peerKeys = dmObj.keys()
+            while (peerKeys.hasNext() && remaining > 0) {
+                val peer = peerKeys.next()
+                if (peer.isBlank()) continue
+                val count = dmObj.optInt(peer, 0)
+                    .coerceIn(0, remaining)
+                if (count > 0) {
+                    dmUnread[peer] = count
+                    remaining -= count
+                }
+            }
+        }
+        val seenDm = mutableMapOf<String, Long>()
+        val seenObj = obj.optJSONObject("seenDmUpToByPeer")
+        if (seenObj != null) {
+            val peerKeys = seenObj.keys()
+            while (peerKeys.hasNext()) {
+                val peer = peerKeys.next()
+                if (peer.isBlank()) continue
+                val upTo = seenObj.optLong(peer, 0L)
+                    .coerceAtLeast(0L)
+                if (upTo > 0L) seenDm[peer] = upTo
+            }
+        }
         out[slug] = RoomNotifyState(
             initialized = obj.optBoolean("initialized", false),
             cursor = obj.optLong("cursor", 0L).coerceAtLeast(0L),
-            unread = obj.optInt("unread", 0)
-                .coerceIn(0, ROOM_NOTIFY_UNREAD_CAP),
+            unread = unread,
             override = parseRoomNotifyOverride(
                 obj.optString("override")
             ),
             lastNotifyMs = obj.optLong("lastNotifyMs", 0L)
                 .coerceAtLeast(0L),
             lastNotifiedId = obj.optLong("lastNotifiedId", 0L)
-                .coerceAtLeast(0L)
+                .coerceAtLeast(0L),
+            seenRoomUpTo = obj.optLong("seenRoomUpTo", 0L)
+                .coerceAtLeast(0L),
+            dmUnreadByPeer = dmUnread,
+            seenDmUpToByPeer = seenDm
         )
     }
     return out
@@ -128,8 +203,24 @@ data class RoomNotifyMessage(
     val from: String,
     val body: String,
     val replyToFrom: String = "",
-    val mediaName: String = ""
-)
+    val mediaName: String = "",
+    /** DM recipient name; "" = room channel (old schema too). */
+    val dmTo: String = ""
+) {
+    /** True when this is a DM addressed to [myName] (exact). */
+    fun isDmToMe(myName: String): Boolean =
+        myName.isNotBlank() && dmTo.trim() == myName.trim()
+
+    /**
+     * True for a DM between other people. The server only ever
+     * returns a DM to its sender and recipient, so this should
+     * never arrive — if it does, it is not mine to notify,
+     * count, or show. A DM I sent is own, not third-party.
+     */
+    fun isThirdPartyDm(myName: String): Boolean =
+        dmTo.isNotBlank() && !isDmToMe(myName) &&
+            !isOwnRoomMessage(from, myName)
+}
 
 /** Parse one roomchat_check row; null when it cannot be trusted. */
 fun roomNotifyMessageFromJson(obj: JSONObject?): RoomNotifyMessage? {
@@ -144,7 +235,10 @@ fun roomNotifyMessageFromJson(obj: JSONObject?): RoomNotifyMessage? {
         from = from,
         body = obj.optString("body"),
         replyToFrom = obj.optString("reply_to_from").trim(),
-        mediaName = media?.name.orEmpty()
+        mediaName = media?.name.orEmpty(),
+        // dm_to (name or null) rides on roomchat_check; absent
+        // on the old schema means room channel, never a DM.
+        dmTo = messageDmTo(obj).orEmpty()
     )
 }
 
@@ -162,8 +256,14 @@ fun isOwnRoomMessage(from: String, myName: String): Boolean =
 fun roomMessageMentionsMe(
     body: String,
     replyToFrom: String,
-    myName: String
+    myName: String,
+    dmTo: String = ""
 ): Boolean {
+    // A DM addressed to me is a mention by definition: it
+    // alerts in mentions-only mode even without an @tag.
+    if (myName.isNotBlank() && dmTo.trim() == myName.trim()) {
+        return true
+    }
     if (myName.isNotBlank() &&
         replyToFrom.trim() == myName.trim()
     ) {
@@ -188,9 +288,38 @@ data class RoomNotifyDecision(
     val unreadDelta: Int,
     /** Messages that should alert under the effective mode. */
     val notifyMessages: List<RoomNotifyMessage>,
-    /** New messages from other people (own messages excluded). */
-    val othersCount: Int
+    /** New unseen messages from others (own/third-party out). */
+    val othersCount: Int,
+    /** Unread DM delta per peer (subset of [unreadDelta]). */
+    val dmUnreadDeltaByPeer: Map<String, Int> = emptyMap()
 )
+
+/**
+ * True when [message] was already seen: it sits at or below
+ * its own channel's seen watermark, or the user is looking at
+ * that exact channel right now. Viewing the room channel sees
+ * room messages only — a DM in the same batch stays unseen —
+ * and viewing one DM sees only that peer's DMs.
+ */
+fun roomMessageSeen(
+    state: RoomNotifyState,
+    message: RoomNotifyMessage,
+    myName: String,
+    viewing: Boolean = false,
+    viewingDmPeer: String? = null
+): Boolean {
+    if (message.isDmToMe(myName)) {
+        if (viewing && viewingDmPeer == message.from) return true
+        val seenUpTo = state.seenDmUpToByPeer[message.from] ?: 0L
+        return message.id <= seenUpTo
+    }
+    if (message.dmTo.isNotBlank()) {
+        // Own DM out / third-party DM: never counted anyway.
+        return true
+    }
+    if (viewing && viewingDmPeer == null) return true
+    return message.id <= state.seenRoomUpTo
+}
 
 /**
  * Decide what a batch of fetched messages means. Messages at or
@@ -202,7 +331,9 @@ fun decideRoomNotifications(
     state: RoomNotifyState,
     messages: List<RoomNotifyMessage>,
     myName: String,
-    mode: RoomNotifyMode
+    mode: RoomNotifyMode,
+    viewing: Boolean = false,
+    viewingDmPeer: String? = null
 ): RoomNotifyDecision {
     val fresh = messages
         .filter { it.id > state.cursor }
@@ -215,20 +346,140 @@ fun decideRoomNotifications(
     if (!state.initialized) {
         return RoomNotifyDecision(newCursor, 0, emptyList(), 0)
     }
-    val others = fresh.filter { !isOwnRoomMessage(it.from, myName) }
+    // Own messages and DMs between other people never notify
+    // and never count; already-seen channel messages neither
+    // (the cursor still advances past all of them).
+    val others = fresh.filter {
+        !isOwnRoomMessage(it.from, myName) &&
+            !it.isThirdPartyDm(myName) &&
+            !roomMessageSeen(
+                state, it, myName, viewing, viewingDmPeer
+            )
+    }
     val notify = when (mode) {
         RoomNotifyMode.ALL -> others
         RoomNotifyMode.MENTIONS -> others.filter {
-            roomMessageMentionsMe(it.body, it.replyToFrom, myName)
+            roomMessageMentionsMe(
+                it.body, it.replyToFrom, myName, it.dmTo
+            )
         }
         RoomNotifyMode.MUTED -> emptyList()
+    }
+    val dmDelta = mutableMapOf<String, Int>()
+    for (message in others) {
+        if (message.isDmToMe(myName)) {
+            dmDelta[message.from] =
+                (dmDelta[message.from] ?: 0) + 1
+        }
     }
     return RoomNotifyDecision(
         newCursor = newCursor,
         unreadDelta = others.size,
         notifyMessages = notify,
-        othersCount = others.size
+        othersCount = others.size,
+        dmUnreadDeltaByPeer = dmDelta
     )
+}
+
+/**
+ * Apply a channel read to [state] in place; true when anything
+ * changed. Reading the room channel ([dmPeer] null) clears
+ * only the room portion — unread DMs stay unread until their
+ * own channel is opened — and reading one DM clears only that
+ * peer's DM unread. The notify cursor is NOT advanced: the
+ * engine still has to account for messages in other channels
+ * (seen watermarks stop it re-counting this channel's).
+ * An uninitialized room stays uninitialized: history must
+ * baseline silently, never alert because the page was opened.
+ */
+fun applyChannelRead(
+    state: RoomNotifyState,
+    dmPeer: String?,
+    upToId: Long?
+): Boolean {
+    val seenUpTo = maxOf(upToId ?: state.cursor, 0L)
+    var changed = false
+    if (dmPeer == null) {
+        if (state.roomUnread() > 0) {
+            state.unread = state.dmUnreadTotal()
+            changed = true
+        }
+        if (seenUpTo > state.seenRoomUpTo) {
+            state.seenRoomUpTo = seenUpTo
+            changed = true
+        }
+    } else {
+        val count = state.dmUnreadByPeer.remove(dmPeer) ?: 0
+        if (count > 0) {
+            state.unread = (state.unread - count)
+                .coerceAtLeast(state.dmUnreadTotal())
+            changed = true
+        }
+        val prevSeen = state.seenDmUpToByPeer[dmPeer] ?: 0L
+        if (seenUpTo > prevSeen) {
+            state.seenDmUpToByPeer[dmPeer] = seenUpTo
+            changed = true
+        }
+    }
+    return changed
+}
+
+/**
+ * Explicit whole-room mark-as-read (the room-list button):
+ * every channel counts as read, DMs included. Watermarks move
+ * to the accounted cursor so the engine cannot resurrect what
+ * was just cleared; messages arriving later still count.
+ */
+/**
+ * Move DM unread/seen state from a renamed peer's old name to
+ * the new name (merged if both exist), so opening the renamed
+ * peer's DM clears exactly its unread instead of stranding it
+ * under the old name forever.
+ */
+fun remapRenamedPeerInState(
+    state: RoomNotifyState,
+    oldName: String,
+    newName: String
+): Boolean {
+    if (oldName.isBlank() || newName.isBlank() ||
+        oldName == newName
+    ) {
+        return false
+    }
+    var changed = false
+    val count = state.dmUnreadByPeer.remove(oldName)
+    if (count != null) {
+        state.dmUnreadByPeer[newName] =
+            (state.dmUnreadByPeer[newName] ?: 0) + count
+        changed = true
+    }
+    val seen = state.seenDmUpToByPeer.remove(oldName)
+    if (seen != null) {
+        val prev = state.seenDmUpToByPeer[newName] ?: 0L
+        if (seen > prev) state.seenDmUpToByPeer[newName] = seen
+        changed = true
+    }
+    return changed
+}
+
+fun applyAllChannelsRead(state: RoomNotifyState): Boolean {
+    var changed = false
+    if (state.unread > 0 || state.dmUnreadByPeer.isNotEmpty()) {
+        state.unread = 0
+        state.dmUnreadByPeer.clear()
+        changed = true
+    }
+    if (state.cursor > state.seenRoomUpTo) {
+        state.seenRoomUpTo = state.cursor
+        changed = true
+    }
+    for (peer in state.seenDmUpToByPeer.keys.toList()) {
+        if (state.cursor > (state.seenDmUpToByPeer[peer] ?: 0L)) {
+            state.seenDmUpToByPeer[peer] = state.cursor
+            changed = true
+        }
+    }
+    return changed
 }
 
 /**
@@ -292,11 +543,22 @@ fun roomNotifyTitle(
     // Blank title stays generic — never fall back to the room
     // slug, which is a secret that must not reach the shade.
     val room = roomNotifySafeText(roomTitle).ifBlank { "Room" }
+    // A DM in the shade is labelled DM: the recipient must be
+    // able to tell a private message from a room post at a
+    // glance (third-party DMs never reach this list).
+    val hasDm = messages.any { it.dmTo.isNotBlank() }
     return when {
+        messages.size == 1 && hasDm ->
+            "DM ${roomNotifySafeText(messages.first().from)}" +
+                " · $room"
         messages.size == 1 ->
             "${roomNotifySafeText(messages.first().from)} · $room"
-        indonesian -> "$room · ${messages.size} pesan baru"
-        else -> "$room · ${messages.size} new messages"
+        indonesian ->
+            "$room · ${messages.size} pesan baru" +
+                if (hasDm) " · DM" else ""
+        else ->
+            "$room · ${messages.size} new messages" +
+                if (hasDm) " · DM" else ""
     }
 }
 
@@ -324,8 +586,9 @@ fun roomNotifyBodyLines(
         )
     }
     for (message in shown) {
+        val dmLabel = if (message.dmTo.isNotBlank()) "DM " else ""
         lines.add(
-            "${roomNotifySafeText(message.from)}: " +
+            "$dmLabel${roomNotifySafeText(message.from)}: " +
                 roomNotifySnippet(message, indonesian)
         )
     }

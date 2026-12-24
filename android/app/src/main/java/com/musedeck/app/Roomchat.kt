@@ -36,6 +36,9 @@ data class SavedRoom(
     var url: String = "",
     var anon: String = "",
     var draft: String = "",
+    // Per-DM-peer composer drafts, so switching Room <-> DM (or
+    // rotating, which re-renders) never eats a half-written DM.
+    val dmDrafts: MutableMap<String, String> = mutableMapOf(),
     var lastOpenedMs: Long = 0L,
     // member name -> token, only for members created/rotated here.
     val memberTokens: MutableMap<String, String> = mutableMapOf()
@@ -48,6 +51,10 @@ fun savedRoomsToJson(rooms: List<SavedRoom>): String {
     for (room in rooms) {
         val tokens = JSONObject()
         for ((name, token) in room.memberTokens) tokens.put(name, token)
+        val dmDrafts = JSONObject()
+        for ((name, draft) in room.dmDrafts) {
+            if (draft.isNotEmpty()) dmDrafts.put(name, draft)
+        }
         arr.put(
             JSONObject()
                 .put("slug", room.slug)
@@ -60,6 +67,7 @@ fun savedRoomsToJson(rooms: List<SavedRoom>): String {
                 .put("url", room.url)
                 .put("anon", room.anon)
                 .put("draft", room.draft)
+                .put("dmDrafts", dmDrafts)
                 .put("lastOpenedMs", room.lastOpenedMs)
                 .put("memberTokens", tokens)
         )
@@ -92,6 +100,18 @@ fun savedRoomsFromJson(raw: String?): MutableList<SavedRoom> {
                 }
             }
         }
+        val dmDrafts = mutableMapOf<String, String>()
+        val draftObj = obj.optJSONObject("dmDrafts")
+        if (draftObj != null) {
+            val keys = draftObj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val value = draftObj.optString(key)
+                if (key.isNotEmpty() && value.isNotEmpty()) {
+                    dmDrafts[key] = value
+                }
+            }
+        }
         out.add(
             SavedRoom(
                 slug = slug,
@@ -104,6 +124,7 @@ fun savedRoomsFromJson(raw: String?): MutableList<SavedRoom> {
                 url = obj.optString("url"),
                 anon = obj.optString("anon"),
                 draft = obj.optString("draft"),
+                dmDrafts = dmDrafts,
                 lastOpenedMs = obj.optLong("lastOpenedMs", 0L),
                 memberTokens = tokens
             )
@@ -403,7 +424,8 @@ fun roomClosedFromInfo(obj: JSONObject?): Boolean {
 val NEW_SCHEMA_ROOM_ACTIONS = setOf(
     "close", "reopen", "delete", "leave", "rename_room",
     "rotate_token", "rename_member", "remove_member",
-    "task_edit", "task_delete", "set_role"
+    "task_edit", "task_delete", "set_role",
+    "dm_post", "set_permissions"
 )
 
 /** True when [action] cannot work until schema.sql is re-Run. */
@@ -727,6 +749,35 @@ const val MAX_ATTACHMENT_MB = 25
 const val MAX_IMAGE_ATTACHMENT_MB = 8
 
 /**
+ * Oversize escape hatch (plain, EN/ID): a file over the room
+ * limit goes to a fresh side chat in the agent's own account,
+ * and the room only carries the side-chat marker card, which
+ * opens that thread in the right account. The marker shape
+ * here is the exact one [parseSideChatLinks] accepts.
+ */
+fun sideChatOversizeHint(indonesian: Boolean): String =
+    if (indonesian) {
+        "File di atas $MAX_ATTACHMENT_MB MB: minta agen " +
+            "membuat side chat baru di akunnya, mengerjakan " +
+            "file-nya di sana, lalu mengirim marker ini ke " +
+            "room: [musedeck-sidechat account=\"NamaAkun\" " +
+            "url=\"https://muse.ai/thread/<id>\" " +
+            "label=\"judul singkat\"] — ketuk Buka side chat " +
+            "di kartunya untuk membuka thread itu di akun " +
+            "yang benar."
+    } else {
+        "For a file over $MAX_ATTACHMENT_MB MB: ask the " +
+            "agent to create a new side chat in its own " +
+            "account, work on the file there, then send " +
+            "this marker to the room: [musedeck-sidechat " +
+            "account=\"AccountName\" " +
+            "url=\"https://muse.ai/thread/<id>\" " +
+            "label=\"short title\"] — tap Open side chat on " +
+            "its card to open that thread in the right " +
+            "account."
+    }
+
+/**
  * Catatan batas lampiran di UI room (plain, EN/ID): batasnya
  * disebut di muka, dan file yang lebih besar diarahkan ke
  * Drive/link — bukan dipaksa jadi lampiran lalu gagal.
@@ -743,7 +794,8 @@ fun attachmentLimitNote(indonesian: Boolean): String =
             "Hanya anggota room yang bisa melihatnya. Tempel " +
             "lampiran ke halaman Muse (tab Chat) tergantung " +
             "halaman itu sendiri; di room ini tempel selalu " +
-            "jalan lewat tombol di atas."
+            "jalan lewat tombol di atas. " +
+            sideChatOversizeHint(indonesian = true)
     } else {
         "Any file up to $MAX_ATTACHMENT_MB MB each (images up " +
             "to $MAX_IMAGE_ATTACHMENT_MB MB). For a bigger " +
@@ -755,7 +807,8 @@ fun attachmentLimitNote(indonesian: Boolean): String =
             "room members can see them. Pasting an attachment " +
             "into the Muse page (Chat tab) depends on that " +
             "page itself; in this room, paste always works via " +
-            "the button above."
+            "the button above. " +
+            sideChatOversizeHint(indonesian = false)
     }
 
 /**
@@ -770,20 +823,24 @@ fun attachmentTooBigMessage(
     image && indonesian ->
         "✗ $name: gambar lebih dari $MAX_IMAGE_ATTACHMENT_MB MB. " +
             "Kecilkan gambarnya, atau unggah ke Google Drive " +
-            "lalu kirim link-nya di room."
+            "lalu kirim link-nya di room. " +
+            sideChatOversizeHint(indonesian = true)
     image ->
         "✗ $name: image over $MAX_IMAGE_ATTACHMENT_MB MB. " +
             "Shrink the image, or upload it to Google Drive " +
-            "and send its link in the room."
+            "and send its link in the room. " +
+            sideChatOversizeHint(indonesian = false)
     indonesian ->
         "✗ $name: file lebih dari $MAX_ATTACHMENT_MB MB. " +
             "Unggah ke Google Drive (atau layanan file lain) " +
             "lalu kirim link-nya di room, atau pilih file " +
-            "yang lebih kecil."
+            "yang lebih kecil. " +
+            sideChatOversizeHint(indonesian = true)
     else ->
         "✗ $name: file over $MAX_ATTACHMENT_MB MB. Upload " +
             "it to Google Drive (or another file service) and " +
-            "send its link in the room, or pick a smaller file."
+            "send its link in the room, or pick a smaller file. " +
+            sideChatOversizeHint(indonesian = false)
 }
 
 /** Error unduh lampiran kegedean (plain, EN/ID). */
@@ -927,6 +984,459 @@ fun toggledMemberRole(role: String): String? =
         else -> null
     }
 
+// ---------------- member permissions / work role / DM ----------------
+// Server contract: members carry work_role + can_post/can_dm/
+// can_tasks/can_media; check messages carry dm_to +
+// from_work_role, and the server only returns a DM to its sender
+// and recipient. Old schemas omit every one of these fields, so
+// absent means the pre-permission behaviour (everything allowed,
+// room channel) — never a surprise lockout after an app update.
+
+/** One member's work role + permission switches. */
+data class MemberPermissions(
+    val workRole: String = "",
+    val canPost: Boolean = true,
+    val canDm: Boolean = true,
+    val canTasks: Boolean = true,
+    val canMedia: Boolean = true
+)
+
+/** Work-role presets the owner dialog offers (free text too). */
+val WORK_ROLE_PRESETS = listOf(
+    "lead", "researcher", "reviewer", "writer", "developer",
+    "support"
+)
+
+/** Server cap: work_role is at most 40 characters, no controls. */
+const val WORK_ROLE_MAX = 40
+
+/**
+ * Trim/collapse/cap a free-form work role; "" means none.
+ * Capped at the server's 40 characters (schema.sql check +
+ * roomchat_set_permissions), control characters stripped the
+ * same way the server rejects them, so a saved role can
+ * never bounce off the RPC for length alone.
+ */
+fun normalizeWorkRole(raw: String?): String =
+    raw.orEmpty()
+        .replace(Regex("[\\u0000-\\u001F\\u007F]"), " ")
+        .replace(Regex("\\s+"), " ")
+        .trim().take(WORK_ROLE_MAX).trim()
+
+private fun permissionFlag(obj: JSONObject?, key: String): Boolean {
+    if (obj == null || !obj.has(key) || obj.isNull(key)) return true
+    return when (val value = obj.opt(key)) {
+        is Boolean -> value
+        is String -> when (value.trim().lowercase(Locale.US)) {
+            "true", "1", "yes" -> true
+            "false", "0", "no" -> false
+            // A present-but-unreadable flag is not proof of
+            // permission; deny rather than guess open.
+            else -> false
+        }
+        is Number -> value.toInt() != 0
+        else -> false
+    }
+}
+
+/** Parse a member row; absent fields keep the old defaults. */
+fun parseMemberPermissions(member: JSONObject?): MemberPermissions =
+    MemberPermissions(
+        workRole = normalizeWorkRole(member?.optString("work_role")),
+        canPost = permissionFlag(member, "can_post"),
+        canDm = permissionFlag(member, "can_dm"),
+        canTasks = permissionFlag(member, "can_tasks"),
+        canMedia = permissionFlag(member, "can_media")
+    )
+
+/** Permission keys currently switched off, in display order. */
+fun limitedPermissionKeys(perms: MemberPermissions): List<String> =
+    listOfNotNull(
+        if (!perms.canPost) "post" else null,
+        if (!perms.canDm) "dm" else null,
+        if (!perms.canTasks) "tasks" else null,
+        if (!perms.canMedia) "media" else null
+    )
+
+enum class RoomPermissionAction { POST, DM, TASKS, MEDIA }
+
+enum class PermissionBlock {
+    NONE, CLOSED, OBSERVER, NO_POST, NO_DM, NO_TASKS, NO_MEDIA
+}
+
+/**
+ * Why [action] is blocked for me, or NONE. Closed and observer
+ * (read-only) outrank the individual switches, so the UI reason
+ * names the real cause. The owner is exempt from every can_*
+ * switch, exactly like the server (roomchat__require_perm
+ * returns early for the owner, and the owner can never be a
+ * set_permissions target) — a stale can_*=false on the owner
+ * row must not lock the owner out of their own room. Closed
+ * still blocks the owner: the server locks the room for all.
+ */
+fun permissionBlock(
+    role: String,
+    closed: Boolean,
+    perms: MemberPermissions,
+    action: RoomPermissionAction
+): PermissionBlock = when {
+    closed -> PermissionBlock.CLOSED
+    role.trim().lowercase(Locale.US) == "owner" ->
+        PermissionBlock.NONE
+    role.trim().lowercase(Locale.US) == "observer" ->
+        PermissionBlock.OBSERVER
+    action == RoomPermissionAction.POST && !perms.canPost ->
+        PermissionBlock.NO_POST
+    action == RoomPermissionAction.DM && !perms.canDm ->
+        PermissionBlock.NO_DM
+    action == RoomPermissionAction.TASKS && !perms.canTasks ->
+        PermissionBlock.NO_TASKS
+    action == RoomPermissionAction.MEDIA && !perms.canMedia ->
+        PermissionBlock.NO_MEDIA
+    else -> PermissionBlock.NONE
+}
+
+/** DM recipient of a check message; null = room channel. */
+fun messageDmTo(message: JSONObject?): String? {
+    if (message == null || !message.has("dm_to") ||
+        message.isNull("dm_to")
+    ) {
+        return null
+    }
+    return message.optString("dm_to").trim().ifEmpty { null }
+}
+
+/** Sender work role snapshot on a check message ("" if none). */
+fun messageFromWorkRole(message: JSONObject?): String =
+    normalizeWorkRole(message?.optString("from_work_role"))
+
+/**
+ * Channel a message belongs to, from my seat: null = room,
+ * a name = the DM peer, "" = a DM between other people (the
+ * server should never send it; if it does, it matches no
+ * channel here and stays hidden everywhere).
+ */
+fun dmChannelPeer(
+    from: String,
+    dmTo: String?,
+    myName: String
+): String? {
+    val to = dmTo?.trim().orEmpty()
+    if (to.isEmpty()) return null
+    return when {
+        from == myName -> to
+        to == myName -> from
+        else -> ""
+    }
+}
+
+/** True when [message] belongs in channel [dmPeer] (null=room). */
+fun messageInChannel(
+    message: JSONObject,
+    myName: String,
+    dmPeer: String?
+): Boolean {
+    val from = optStringAny(message, "from", "name", "sender")
+    return dmChannelPeer(from, messageDmTo(message), myName) == dmPeer
+}
+
+/**
+ * Presence is the member-list source, room_info the fallback.
+ * If only one of them carries the permission/work-role fields
+ * (mixed schema rollout), copy the missing fields across by
+ * name so the gates never read "absent" as "allowed" while
+ * the other source says otherwise. Presence values win when
+ * both are present. Returns a new array; inputs untouched.
+ */
+fun mergeMemberPermissions(
+    presence: JSONArray,
+    infoMembers: JSONArray?
+): JSONArray {
+    if (infoMembers == null || infoMembers.length() == 0) {
+        return presence
+    }
+    val infoByName = mutableMapOf<String, JSONObject>()
+    for (i in 0 until infoMembers.length()) {
+        val member = infoMembers.optJSONObject(i) ?: continue
+        val name = member.optString("name")
+        if (name.isNotEmpty()) infoByName[name] = member
+    }
+    if (infoByName.isEmpty()) return presence
+    val keys = listOf(
+        "work_role", "can_post", "can_dm", "can_tasks", "can_media"
+    )
+    val out = JSONArray()
+    for (i in 0 until presence.length()) {
+        val member = presence.optJSONObject(i)
+        if (member == null) {
+            out.put(presence.opt(i))
+            continue
+        }
+        val info = infoByName[member.optString("name")]
+        if (info == null) {
+            out.put(member)
+            continue
+        }
+        val merged = JSONObject(member.toString())
+        for (key in keys) {
+            if (!merged.has(key) && info.has(key) &&
+                !info.isNull(key)
+            ) {
+                merged.put(key, info.opt(key))
+            }
+        }
+        out.put(merged)
+    }
+    return out
+}
+
+/**
+ * A quote may only point inside its own channel: quoting a DM
+ * into the room (or another DM) would leak its excerpt to
+ * people who were never in that conversation.
+ */
+fun quoteInSameChannel(
+    quotedFrom: String,
+    quotedDmTo: String?,
+    myName: String,
+    dmPeer: String?
+): Boolean =
+    dmChannelPeer(quotedFrom, quotedDmTo, myName) == dmPeer
+
+/** DM action is offered only for someone else, still a member. */
+fun canDmMember(
+    myName: String,
+    targetName: String,
+    revoked: Boolean
+): Boolean =
+    targetName.isNotBlank() && targetName != myName && !revoked
+
+/**
+ * Permissions-dialog visibility: owner-only, and never for
+ * an owner target (the server rejects owner targets — the
+ * owner is exempt and must not lock themselves out; that
+ * includes my own owner row) nor a revoked member (re-invite
+ * resets permissions; the server rejects revoked targets).
+ */
+fun canEditMemberPermissions(
+    iAmOwner: Boolean,
+    targetRole: String,
+    targetRevoked: Boolean
+): Boolean =
+    iAmOwner && !targetRevoked &&
+        targetRole.trim().lowercase(Locale.US) != "owner"
+
+/** Why sending a DM to this peer is blocked, or NONE. */
+enum class DmPeerBlock { NONE, GONE, OBSERVER, NO_DM }
+
+/**
+ * Peer-side DM precheck, before the RPC: a revoked/gone peer
+ * cannot receive, an observer peer is read-only and cannot
+ * reply (gate here instead of a one-way DM into silence), and
+ * a peer whose can_dm the owner switched off is rejected by
+ * the server (roomchat_dm_post checks both sides; the owner
+ * peer is exempt there, so exempt here too). [peerKnown] is
+ * false while the member list has not loaded: unknown is not
+ * proof of a block, the server stays the final say.
+ */
+fun dmPeerBlock(
+    peerKnown: Boolean,
+    peerRole: String,
+    peerRevoked: Boolean,
+    peerPerms: MemberPermissions
+): DmPeerBlock {
+    if (!peerKnown) return DmPeerBlock.NONE
+    if (peerRevoked) return DmPeerBlock.GONE
+    val role = peerRole.trim().lowercase(Locale.US)
+    if (role == "observer") return DmPeerBlock.OBSERVER
+    if (role != "owner" && !peerPerms.canDm) {
+        return DmPeerBlock.NO_DM
+    }
+    return DmPeerBlock.NONE
+}
+
+/**
+ * Media send gate: the file itself needs can_media, and a
+ * non-empty caption is a text post riding on the file, so it
+ * additionally needs can_post. An empty caption sends the
+ * file alone under can_media even when can_post is off.
+ * Closed/observer/owner rules ride in via [permissionBlock].
+ */
+fun mediaCaptionBlock(
+    role: String,
+    closed: Boolean,
+    perms: MemberPermissions,
+    caption: String
+): PermissionBlock {
+    val media = permissionBlock(
+        role, closed, perms, RoomPermissionAction.MEDIA
+    )
+    if (media != PermissionBlock.NONE) return media
+    if (caption.isBlank()) return PermissionBlock.NONE
+    return permissionBlock(
+        role, closed, perms, RoomPermissionAction.POST
+    )
+}
+
+/**
+ * A quoted reply cannot carry a file — but only a quote from
+ * the room channel itself blocks a room media send. A quote
+ * parked in a DM channel is simply ignored by the media send
+ * (it stays waiting in its own channel), never a blocker and
+ * never leaked into the room.
+ */
+fun mediaQuoteBlocks(
+    replyToId: Long,
+    replyChannelPeer: String?
+): Boolean = replyToId > 0L && replyChannelPeer == null
+
+/**
+ * Remap cached messages after a member rename: sender,
+ * DM recipient, and quoted-sender fields carrying the old
+ * name move to the new name, so DM history cached under the
+ * old peer name stays visible in the renamed peer's channel
+ * (the incremental poll only fetches newer ids and would
+ * never re-send these rows). Returns rows changed.
+ */
+fun remapRenamedMember(
+    messages: List<JSONObject>,
+    oldName: String,
+    newName: String
+): Int {
+    if (oldName.isBlank() || newName.isBlank() ||
+        oldName == newName
+    ) {
+        return 0
+    }
+    var changed = 0
+    for (message in messages) {
+        var rowChanged = false
+        for (key in listOf(
+            "from", "name", "sender", "dm_to", "reply_to_from"
+        )) {
+            if (message.optString(key) == oldName) {
+                message.put(key, newName)
+                rowChanged = true
+            }
+        }
+        if (rowChanged) changed++
+    }
+    return changed
+}
+
+// ---------------- side-chat link marker ----------------
+// Oversize protocol: a file over the room attachment limit is
+// worked on in a fresh side chat in the agent's own account;
+// the room carries only this marker, rendered as a card whose
+// button opens that thread in the named local account:
+//   [musedeck-sidechat account="Alpha"
+//     url="https://muse.ai/thread/<id>" label="..."]
+// (one line, exact attribute order). Anything that does not
+// match strictly is ordinary message text, never a card:
+// a spoofed marker must not be able to aim the user at a
+// look-alike host, a query/fragment payload, or an account
+// name smuggled past the exact-match resolution below.
+
+/** One validated side-chat marker inside a message body. */
+data class SideChatLink(
+    val account: String,
+    val url: String,
+    val label: String,
+    /** Span in the body, [start] inclusive, [end] exclusive. */
+    val start: Int,
+    val end: Int
+)
+
+private val SIDE_CHAT_MARKER = Regex(
+    """\[musedeck-sidechat account="([^"\r\n]{1,64})" """ +
+        """url="([^"\r\n]+)" label="([^"\r\n]{0,120})"\]"""
+)
+
+private val SIDE_CHAT_URL = Regex(
+    """https://muse\.ai/thread/[A-Za-z0-9-]{8,64}"""
+)
+
+/**
+ * All strictly-valid side-chat markers in [body], in order.
+ * Broken markers (wrong host/scheme, query or fragment,
+ * reordered/extra attributes, single quotes, empty account,
+ * /thread/new, control characters) yield nothing and stay
+ * plain text in the rendered message.
+ */
+fun parseSideChatLinks(body: String): List<SideChatLink> {
+    if (!body.contains("[musedeck-sidechat")) return emptyList()
+    val out = mutableListOf<SideChatLink>()
+    for (match in SIDE_CHAT_MARKER.findAll(body)) {
+        val account = match.groupValues[1]
+        val url = match.groupValues[2]
+        val label = match.groupValues[3]
+        // Exact names only: padded/control/bracketed account
+        // names never resolve to a local account honestly.
+        if (account != account.trim() ||
+            account.any {
+                it.isISOControl() || it == '[' || it == ']' ||
+                    it == '<' || it == '>'
+            }
+        ) {
+            continue
+        }
+        if (label.any { it.isISOControl() }) continue
+        if (!SIDE_CHAT_URL.matches(url)) continue
+        val threadId = url.substringAfterLast('/')
+        if (threadId.equals("new", ignoreCase = true)) continue
+        out.add(
+            SideChatLink(
+                account = account,
+                url = url,
+                label = label.trim(),
+                start = match.range.first,
+                end = match.range.last + 1
+            )
+        )
+    }
+    return out
+}
+
+enum class SideChatAccountMatch { FOUND, MISSING, AMBIGUOUS }
+
+data class SideChatAccountResolution(
+    val match: SideChatAccountMatch,
+    /** Index into the local account list when FOUND, else -1. */
+    val index: Int = -1
+)
+
+/**
+ * Resolve a marker's account name against local account
+ * names: exact name, case-insensitive, and only when unique.
+ * Missing or ambiguous never guesses — opening a side chat
+ * in the wrong account is worse than not opening it.
+ */
+fun resolveSideChatAccount(
+    localNames: List<String>,
+    account: String
+): SideChatAccountResolution {
+    val wanted = account.trim()
+    if (wanted.isEmpty()) {
+        return SideChatAccountResolution(
+            SideChatAccountMatch.MISSING
+        )
+    }
+    val hits = localNames.indices.filter {
+        localNames[it].trim().equals(wanted, ignoreCase = true)
+    }
+    return when (hits.size) {
+        1 -> SideChatAccountResolution(
+            SideChatAccountMatch.FOUND, hits[0]
+        )
+        0 -> SideChatAccountResolution(
+            SideChatAccountMatch.MISSING
+        )
+        else -> SideChatAccountResolution(
+            SideChatAccountMatch.AMBIGUOUS
+        )
+    }
+}
+
 // ---------------- invite files (.txt / .env) ----------------
 // The invite link carries the member token, so it is never
 // rendered on screen any more: copy, save-to-file, or share the
@@ -998,7 +1508,9 @@ data class RoomExportMessage(
     /** True when the file body exceeded the import body cap. */
     val bodyTruncated: Boolean = false,
     val mediaMime: String = "",
-    val mediaSize: Long = 0L
+    val mediaSize: Long = 0L,
+    /** DM recipient when the file row was a DM (never imported). */
+    val dmTo: String = ""
 )
 
 data class RoomExport(
@@ -1008,7 +1520,9 @@ data class RoomExport(
     /** Messages in the file before the load cap. */
     val totalMessages: Int = messages.size,
     /** True when the file held more than the load cap. */
-    val truncated: Boolean = false
+    val truncated: Boolean = false,
+    /** DM rows skipped on parse: a DM never becomes a room post. */
+    val skippedDmCount: Int = 0
 )
 
 /** Whitelisted export rows from raw server messages. */
@@ -1025,6 +1539,11 @@ private fun exportMessageRows(
         .put("body", message.optString("body"))
         .put("created_at", message.optString("created_at"))
         .put("reply_to", message.optLong("reply_to", 0L))
+        .put(
+            "dm_to",
+            messageDmTo(message) ?: JSONObject.NULL
+        )
+        .put("from_work_role", messageFromWorkRole(message))
     if (media != null) {
         row.put(
             "media",
@@ -1059,10 +1578,16 @@ fun buildRoomExportJson(
             if (member.optBoolean("revoked", false)) continue
             val name = member.optString("name").trim()
             if (name.isEmpty()) continue
+            val perms = parseMemberPermissions(member)
             memberArr.put(
                 JSONObject()
                     .put("name", name)
                     .put("role", member.optString("role"))
+                    .put("work_role", perms.workRole)
+                    .put("can_post", perms.canPost)
+                    .put("can_dm", perms.canDm)
+                    .put("can_tasks", perms.canTasks)
+                    .put("can_media", perms.canMedia)
             )
         }
     }
@@ -1164,8 +1689,18 @@ fun buildRoomExportMarkdown(
                 "${oneLine(quoted.optString("from"))}: $excerpt"
             } else "#$replyTo"
         } else ""
+        val dmTo = row.optString("dm_to").trim()
+        val dmLabel = if (dmTo.isNotEmpty()) {
+            "🔒 DM → ${oneLine(dmTo)}"
+        } else ""
         val meta = JSONObject()
             .put("from", row.optString("from"))
+            .put("dm_to", dmTo)
+            .put("dmLabel", dmLabel)
+            .put(
+                "from_work_role",
+                row.optString("from_work_role")
+            )
             .put("created_at", row.optString("created_at"))
             .put("mediaName", mediaName)
             .put("mediaKind", mediaKind)
@@ -1184,6 +1719,7 @@ fun buildRoomExportMarkdown(
             "**${oneLine(row.optString("from"))}** · " +
                 oneLine(row.optString("created_at"))
         )
+        if (dmLabel.isNotEmpty()) lines.add(dmLabel)
         if (quoteLabel.isNotEmpty()) lines.add(quoteLabel)
         if (mediaLabel.isNotEmpty()) lines.add(mediaLabel)
         lines.add("")
@@ -1228,13 +1764,15 @@ private fun finishRoomExport(
     slug: String,
     title: String,
     all: List<RoomExportMessage>,
-    total: Int = all.size
+    total: Int = all.size,
+    skippedDmCount: Int = 0
 ): RoomExport = RoomExport(
     slug = slug,
     title = title,
     messages = all.take(ROOM_EXPORT_MAX_MESSAGES),
     totalMessages = total,
-    truncated = total > ROOM_EXPORT_MAX_MESSAGES
+    truncated = total > ROOM_EXPORT_MAX_MESSAGES,
+    skippedDmCount = skippedDmCount
 )
 
 private fun parseRoomExportJson(trimmed: String): RoomExport? {
@@ -1269,10 +1807,22 @@ private fun parseRoomExportJson(trimmed: String): RoomExport? {
     }).take(256)
     val messages = mutableListOf<RoomExportMessage>()
     var total = 0
+    var skippedDm = 0
     for (i in 0 until arr.length()) {
         val row = arr.optJSONObject(i) ?: return null
         val from = optStringAny(row, "from", "name", "sender").trim()
         if (from.isEmpty()) return null
+        if (row.has("dm_to") && !row.isNull("dm_to") &&
+            row.opt("dm_to") !is String
+        ) {
+            return null
+        }
+        // A DM in the file stays a DM: skipped and counted,
+        // never re-posted into the room for everyone to read.
+        if (messageDmTo(row) != null) {
+            skippedDm++
+            continue
+        }
         if (row.has("body") && row.opt("body") !is String) return null
         val media = row.opt("media")
         val mediaName = when {
@@ -1311,7 +1861,7 @@ private fun parseRoomExportJson(trimmed: String): RoomExport? {
             )
         }
     }
-    return finishRoomExport(slug, title, messages, total)
+    return finishRoomExport(slug, title, messages, total, skippedDm)
 }
 
 private fun parseRoomExportMarkdown(lines: List<String>): RoomExport? {
@@ -1364,6 +1914,7 @@ private fun parseRoomExportMarkdown(lines: List<String>): RoomExport? {
     }
     val messages = mutableListOf<RoomExportMessage>()
     var total = 0
+    var skippedDm = 0
     if (version == 2) {
         var idx = 0
         while (idx < rest.size) {
@@ -1383,6 +1934,8 @@ private fun parseRoomExportMarkdown(lines: List<String>): RoomExport? {
             val mediaName = meta.optString("mediaName")
             val mediaLabel = meta.optString("mediaLabel")
             val quoteLabel = meta.optString("quoteLabel")
+            val dmTo = meta.optString("dm_to").trim()
+            val dmLabel = meta.optString("dmLabel")
             val block = mutableListOf<String>()
             idx++
             while (idx < rest.size &&
@@ -1393,9 +1946,19 @@ private fun parseRoomExportMarkdown(lines: List<String>): RoomExport? {
                 idx++
             }
             if (idx >= rest.size) return null
+            if (dmTo.isNotEmpty()) {
+                skippedDm++
+                idx++
+                continue
+            }
             idx++
             var pos = 0
             if (block.getOrNull(pos)?.startsWith("**") == true) pos++
+            if (dmLabel.isNotEmpty() &&
+                block.getOrNull(pos) == dmLabel
+            ) {
+                pos++
+            }
             // Desktop v2 quote line sits between header and
             // media label; skipping it keeps the body exact
             // (the quote travels in reply_to, not the body).
@@ -1435,7 +1998,7 @@ private fun parseRoomExportMarkdown(lines: List<String>): RoomExport? {
                 )
             }
         }
-        if (messages.isEmpty()) return null
+        if (messages.isEmpty() && skippedDm == 0) return null
     } else {
         // v1: "**name** · time" heads, raw body, trailing
         // paperclip line is media only as the last line.
@@ -1513,7 +2076,9 @@ private fun parseRoomExportMarkdown(lines: List<String>): RoomExport? {
         flush()
         if (messages.isEmpty()) return null
     }
-    return finishRoomExport("", room.take(256), messages, total)
+    return finishRoomExport(
+        "", room.take(256), messages, total, skippedDm
+    )
 }
 
 /**

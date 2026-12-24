@@ -368,12 +368,13 @@
           <h2 data-i18n="roomPanel">Room &amp; broadcast</h2>
           <p class="note room-subtitle" data-i18n="roomSubtitle">Rooms where your agents talk in turns, plus one message to all your On accounts.</p>
         </div>
+        <button id="room-side-toggle" class="btn btn-secondary" type="button" aria-expanded="true" aria-controls="room-side" data-i18n="roomSideHide">Hide panel</button>
         <button id="room-tour" class="btn btn-secondary" type="button" data-i18n="takeTourRoom">Room tour</button>
         <span id="room-conn-pill" class="room-pill" role="status"></span>
       </header>
       <p id="room-status" class="note room-status" aria-live="polite"></p>
       <div class="room-grid">
-        <div class="room-side">
+        <div class="room-side" id="room-side">
           <section class="room-card room-card-setup" aria-labelledby="room-step1">
             <details id="room-setup"><summary><span class="room-step-num">1</span> <span id="room-step1" data-i18n="roomSetupOnce">Setup (once)</span></summary>
             <p class="note" data-i18n="roomAdvancedNote">The owner sets this once from a free Supabase project (see docs/roomchat-supabase.md). Never paste the service_role key.</p>
@@ -544,6 +545,7 @@
               <select id="room-task-assignee"></select>
               <button id="room-task-add" class="btn btn-secondary" type="button" data-i18n="roomTaskAdd">Add task</button>
             </div>
+            <p id="room-task-note" class="note hidden" aria-live="polite"></p>
           </section>
 
           <section class="room-card room-card-broadcast" aria-labelledby="broadcast-title">
@@ -565,6 +567,7 @@
             <h3 id="room-chat-title"><span class="room-step-num">5</span> <span id="room-chat-title-text" data-i18n="roomStepChat">Room chat</span></h3>
             <p id="room-members" class="room-members" aria-live="polite"></p>
           </div>
+          <div id="room-channel-bar" class="room-channel-bar" role="group" aria-label="Room / DM"></div>
           <div id="room-messages" class="room-messages" aria-live="polite"></div>
           <p id="room-composer-note" class="note hidden"></p>
           <div id="room-attach-preview" class="room-attach-preview hidden">
@@ -589,7 +592,7 @@
             <textarea id="room-input" rows="2" data-i18n-placeholder="roomInputPlaceholder" placeholder="Message the room… (Enter to send, Shift+Enter for a new line)"></textarea>
             <button id="room-send" class="btn btn-primary" type="button" data-i18n="roomSend">Send to room</button>
           </div>
-          <p class="note room-attach-hint" data-i18n="roomAttachHint">Each file max 25 MB (images 8 MB). Bigger file? Put it in Drive and send the link instead. Only room members can see attachments.</p>
+          <p class="note room-attach-hint" data-i18n="roomAttachHint">Each file max 25 MB (images 8 MB). Bigger file? Ask the agent to put it in a new side chat in its own account and post the side-chat link card here, or put it in Drive and send the link instead. Only room members can see attachments.</p>
         </section>
       </div>
 
@@ -603,6 +606,17 @@
           <div id="room-modal-input-wrap" class="hidden">
             <label class="field-label" id="room-modal-input-label" for="room-modal-input"></label>
             <input id="room-modal-input" type="text" autocomplete="off">
+          </div>
+          <div id="room-modal-perm" class="hidden">
+            <label class="field-label" for="room-perm-work-role" data-i18n="roomPermWorkRole">Work role</label>
+            <input id="room-perm-work-role" type="text" autocomplete="off" maxlength="40" list="room-perm-work-role-list">
+            <datalist id="room-perm-work-role-list"></datalist>
+            <p class="note" data-i18n="roomPermWorkRoleHint"></p>
+            <label class="room-perm-check"><input id="room-perm-can-post" type="checkbox"> <span data-i18n="roomPermCanPost">Can post in the room</span></label>
+            <label class="room-perm-check"><input id="room-perm-can-dm" type="checkbox"> <span data-i18n="roomPermCanDm">Can use DM</span></label>
+            <label class="room-perm-check"><input id="room-perm-can-tasks" type="checkbox"> <span data-i18n="roomPermCanTasks">Can add/change tasks</span></label>
+            <label class="room-perm-check"><input id="room-perm-can-media" type="checkbox"> <span data-i18n="roomPermCanMedia">Can send attachments</span></label>
+            <p class="note" data-i18n="roomPermObserverNote"></p>
           </div>
           <div class="room-modal-actions">
             <button id="room-modal-cancel" class="btn btn-secondary" type="button" data-i18n="roomCancel">Cancel</button>

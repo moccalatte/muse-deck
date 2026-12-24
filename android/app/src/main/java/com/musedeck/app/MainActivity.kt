@@ -51,6 +51,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.BaseAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -114,6 +115,7 @@ class MainActivity : AppCompatActivity() {
     // Room notification tapped before the main UI was ready
     // (cold start / onboarding): applied in startMainUi.
     private var pendingRoomSlug: String? = null
+    private var pendingRoomDmPeer: String? = null
 
     /** Teks UI dalam bahasa terpilih: s(Bahasa Indonesia, English). */
     private fun s(id: String, en: String): String =
@@ -1228,6 +1230,9 @@ class MainActivity : AppCompatActivity() {
         pendingRoomSlug = intent?.getStringExtra(
             EventNotifications.EXTRA_OPEN_ROOM_SLUG
         )
+        pendingRoomDmPeer = intent?.getStringExtra(
+            EventNotifications.EXTRA_OPEN_DM_PEER
+        )
         store = Store(this)
         tunnelManager = TunnelManager(this)
         hubSort = parseHubSort(store.hubSortRaw)
@@ -1482,7 +1487,9 @@ class MainActivity : AppCompatActivity() {
         }
         pendingRoomSlug?.let { slug ->
             pendingRoomSlug = null
-            openRoomFromNotification(slug)
+            val dmPeer = pendingRoomDmPeer
+            pendingRoomDmPeer = null
+            openRoomFromNotification(slug, dmPeer)
         }
         if (pendingWhatsNew && tourOnDone == null) {
             pendingWhatsNew = false
@@ -1515,10 +1522,13 @@ class MainActivity : AppCompatActivity() {
      * room. A room deleted since the alert explains itself on
      * the room list instead of opening nothing silently.
      */
-    private fun openRoomFromNotification(slug: String) {
+    private fun openRoomFromNotification(
+        slug: String,
+        dmPeer: String? = null
+    ) {
         roomBroadcastDialog()
         val page = activeRoomPage ?: return
-        if (!page.openRoomBySlug(slug)) {
+        if (!page.openRoomBySlug(slug, dmPeer)) {
             toast(
                 s(
                     "Room itu sudah tidak tersimpan di HP ini, jadi tidak bisa dibuka. Ini daftar room kamu.",
@@ -1526,6 +1536,159 @@ class MainActivity : AppCompatActivity() {
                 )
             )
         }
+    }
+
+    /** Copy [url] and say [message] (side-chat fallbacks). */
+    private fun copySideChatLink(url: String, message: String) {
+        val clipboard = getSystemService(CLIPBOARD_SERVICE)
+            as? ClipboardManager
+        if (clipboard == null) {
+            toast(
+                message + s(
+                    " Clipboard tidak tersedia, jadi link " +
+                        "tidak tersalin: $url",
+                    " The clipboard is unavailable, so the " +
+                        "link was not copied: $url"
+                )
+            )
+            return
+        }
+        clipboard.setPrimaryClip(
+            ClipData.newPlainText("sidechat", url)
+        )
+        toast(message)
+    }
+
+    /**
+     * Open a room side-chat marker: resolve its account name
+     * against local accounts (exact, case-insensitive, unique
+     * only), leave the room for the Chat tab, switch to that
+     * account, and navigate its WebView to the thread.
+     * Fail-closed rides the existing pendingChatUrl path: a
+     * blocked route waits, never loads direct and never falls
+     * back to the system browser. Missing/ambiguous account:
+     * honest toast + link copied, no wrong account opened.
+     */
+    private fun openSideChatLink(link: SideChatLink) {
+        val resolution = resolveSideChatAccount(
+            accounts.map { it.name }, link.account
+        )
+        when (resolution.match) {
+            SideChatAccountMatch.MISSING -> {
+                copySideChatLink(
+                    link.url,
+                    s(
+                        "Akun \"${link.account}\" tidak ada di " +
+                            "HP ini, jadi side chat tidak " +
+                            "dibuka (tidak dibuka di browser " +
+                            "sistem). Link-nya tersalin.",
+                        "Account \"${link.account}\" is not " +
+                            "on this phone, so the side chat " +
+                            "was not opened (not opened in " +
+                            "the system browser either). " +
+                            "Its link is copied."
+                    )
+                )
+                return
+            }
+            SideChatAccountMatch.AMBIGUOUS -> {
+                copySideChatLink(
+                    link.url,
+                    s(
+                        "Ada lebih dari satu akun bernama " +
+                            "\"${link.account}\" di HP ini, " +
+                            "jadi side chat tidak dibuka " +
+                            "supaya tidak salah akun. " +
+                            "Link-nya tersalin.",
+                        "More than one account named " +
+                            "\"${link.account}\" is on this " +
+                            "phone, so the side chat was not " +
+                            "opened, to avoid the wrong " +
+                            "account. Its link is copied."
+                    )
+                )
+                return
+            }
+            SideChatAccountMatch.FOUND -> Unit
+        }
+        val account = accounts[resolution.index]
+        if (!multiProfileSupported &&
+            accounts.firstOrNull()?.id != account.id
+        ) {
+            copySideChatLink(
+                link.url,
+                s(
+                    "WebView HP ini tidak mendukung profil " +
+                        "terpisah, jadi akun ${account.name} " +
+                        "tidak bisa dibuka aman di sini. " +
+                        "Link side chat tersalin.",
+                    "This phone's WebView does not support " +
+                        "separate profiles, so account " +
+                        "${account.name} cannot be opened " +
+                        "safely here. The side chat link " +
+                        "is copied."
+                )
+            )
+            return
+        }
+        // Leave the room, land on Chat, switch account (wakes
+        // a sleeping account), then navigate its WebView.
+        activeRoomPage?.closePage()
+        showTab(DeckTab.CHAT)
+        switchAccount(account.id)
+        if (activeAccountId != account.id) {
+            copySideChatLink(
+                link.url,
+                s(
+                    "Akun ${account.name} belum bisa dibuka, " +
+                        "jadi side chat tidak dibuka. " +
+                        "Link-nya tersalin.",
+                    "Account ${account.name} could not be " +
+                        "opened yet, so the side chat was " +
+                        "not opened. Its link is copied."
+                )
+            )
+            return
+        }
+        if (vpnState.blocked) {
+            pendingChatUrl = account.id to link.url
+            toast(
+                s(
+                    "Rute sedang terblokir (fail-closed). " +
+                        "Side chat dibuka di akun " +
+                        "${account.name} begitu rute aman.",
+                    "The route is blocked (fail-closed). " +
+                        "The side chat opens in account " +
+                        "${account.name} once the route " +
+                        "is safe."
+                )
+            )
+            return
+        }
+        val web = webViews[account.id]
+        if (web == null) {
+            copySideChatLink(
+                link.url,
+                s(
+                    "Halaman akun ${account.name} belum " +
+                        "siap, jadi side chat tidak dibuka. " +
+                        "Link-nya tersalin.",
+                    "Account ${account.name}'s page is not " +
+                        "ready yet, so the side chat was " +
+                        "not opened. Its link is copied."
+                )
+            )
+            return
+        }
+        pendingChatUrl = null
+        web.loadUrl(link.url)
+        toast(
+            s(
+                "Membuka side chat di akun ${account.name}…",
+                "Opening the side chat in account " +
+                    "${account.name}…"
+            )
+        )
     }
 
     /**
@@ -1567,12 +1730,20 @@ class MainActivity : AppCompatActivity() {
             pendingRoomSlug = intent.getStringExtra(
                 EventNotifications.EXTRA_OPEN_ROOM_SLUG
             )
+            pendingRoomDmPeer = intent.getStringExtra(
+                EventNotifications.EXTRA_OPEN_DM_PEER
+            )
             return
         }
         intent.getStringExtra(
             EventNotifications.EXTRA_OPEN_ROOM_SLUG
         )?.let { slug ->
-            openRoomFromNotification(slug)
+            openRoomFromNotification(
+                slug,
+                intent.getStringExtra(
+                    EventNotifications.EXTRA_OPEN_DM_PEER
+                )
+            )
             return
         }
         inviteLinkFromIntent(intent)?.let { link ->
@@ -3198,6 +3369,15 @@ class MainActivity : AppCompatActivity() {
         private var replyToId: Long = 0L
         private var replyToFrom: String = ""
         private var replyToExcerpt: String = ""
+        // Channel the quote belongs to (null = room). A quote
+        // is only shown/sent in its own channel, so a DM excerpt
+        // can never leak into the room or another DM.
+        private var replyChannelPeer: String? = null
+        // Open DM channels for the open room (null peer = room
+        // channel). Reset on every room switch: a peer name from
+        // room A must never filter room B.
+        private val openDmPeers = mutableListOf<String>()
+        private var activeDmPeer: String? = null
         private var detailLoaded: Boolean = false
 
         // Form drafts survive re-renders (mode chips, polling, ...).
@@ -3316,17 +3496,33 @@ class MainActivity : AppCompatActivity() {
          * Open a room by slug (notification tap). False when the
          * room is no longer saved here; the caller explains.
          */
-        fun openRoomBySlug(slug: String): Boolean {
+        fun openRoomBySlug(
+            slug: String,
+            dmPeer: String? = null
+        ): Boolean {
             val room = rooms.firstOrNull { it.slug == slug }
                 ?: return false
             if (openSlug == slug) {
-                // Already looking at it: just mark read.
-                RoomNotifyEngine.markRoomRead(
-                    this@MainActivity, slug, lastMessageId
-                )
+                if (dmPeer != null &&
+                    dmPeer != room.myName
+                ) {
+                    // DM alert tap: land in that DM channel
+                    // (opening it clears its unread).
+                    openDm(dmPeer)
+                } else {
+                    // Already looking at it: mark the channel
+                    // on screen read (DM unread stays).
+                    RoomNotifyEngine.markRoomRead(
+                        this@MainActivity, slug, lastMessageId,
+                        activeDmPeer
+                    )
+                }
                 return true
             }
             openRoom(room)
+            if (dmPeer != null && dmPeer != room.myName) {
+                openDm(dmPeer)
+            }
             return true
         }
 
@@ -3348,6 +3544,7 @@ class MainActivity : AppCompatActivity() {
             pollHandler.removeCallbacks(pollRunnable)
             openSlug = null
             RoomNotifyRuntime.openRoomSlug = null
+            RoomNotifyRuntime.openDmPeer = null
             joinLink = link
             joinAdvancedOpen = true
             render(scrollTop = true)
@@ -3625,6 +3822,166 @@ class MainActivity : AppCompatActivity() {
             "blocked" -> s("Terhambat", "Blocked")
             "done" -> s("Selesai", "Done")
             else -> s("Belum mulai", "Not started")
+        }
+
+        /** Member row by name from the loaded member list. */
+        private fun memberRow(name: String): JSONObject? {
+            for (i in 0 until members.length()) {
+                val member = members.optJSONObject(i) ?: continue
+                if (member.optString("name") == name) return member
+            }
+            return null
+        }
+
+        /**
+         * My permission switches. No row (old schema, or the
+         * list has not loaded yet) means the old defaults:
+         * everything allowed, exactly like before permissions
+         * existed. The server still has the final say.
+         */
+        private fun myPermissions(room: SavedRoom): MemberPermissions =
+            parseMemberPermissions(memberRow(room.myName))
+
+        private fun gate(
+            room: SavedRoom,
+            action: RoomPermissionAction
+        ): PermissionBlock {
+            // Stored role can be stale/blank while the member
+            // list knows the truth (owner exempt included).
+            val role = room.myRole.ifBlank {
+                memberRow(room.myName)?.optString("role").orEmpty()
+            }
+            return permissionBlock(
+                role, room.closed, myPermissions(room), action
+            )
+        }
+
+        /** Peer-side DM block for [peer], or NONE. */
+        private fun dmPeerBlockFor(peer: String): DmPeerBlock {
+            if (!detailLoaded) return DmPeerBlock.NONE
+            val row = memberRow(peer)
+                ?: return DmPeerBlock.GONE
+            return dmPeerBlock(
+                peerKnown = true,
+                peerRole = row.optString("role"),
+                peerRevoked = row.optBoolean("revoked", false),
+                peerPerms = parseMemberPermissions(row)
+            )
+        }
+
+        /** Plain reason a DM to [peer] is blocked (EN/ID). */
+        private fun dmPeerBlockReason(
+            peer: String,
+            block: DmPeerBlock
+        ): String = when (block) {
+            DmPeerBlock.NONE -> ""
+            DmPeerBlock.GONE -> s(
+                "$peer sudah bukan anggota aktif room ini, jadi DM baru tidak bisa dikirim. Riwayat DM tetap bisa dibaca; tutup channel ini dengan ✕ di atas.",
+                "$peer is no longer an active member of this room, so new DMs cannot be sent. The DM history stays readable; close this channel with the ✕ above."
+            )
+            DmPeerBlock.OBSERVER -> s(
+                "$peer adalah pengamat (hanya membaca) di room ini, jadi DM ke dia dimatikan: dia tidak bisa membalas. Minta pemilik menjadikannya anggota biasa dulu, atau tulis di channel Room.",
+                "$peer is an observer (read only) in this room, so DMs to them are off: they cannot reply. Ask the owner to make them a regular member first, or write in the Room channel."
+            )
+            DmPeerBlock.NO_DM -> s(
+                "Izin DM $peer dimatikan pemilik (can_dm), jadi DM ke dia tidak bisa dikirim sekarang. Riwayat DM tetap bisa dibaca; minta pemilik menyalakan can_dm $peer di Izin & peran kerja.",
+                "$peer's DM permission is switched off by the owner (can_dm), so DMs to them cannot be sent right now. The DM history stays readable; ask the owner to switch $peer's can_dm back on under Permissions & work role."
+            )
+        }
+
+        /** Plain reason a permission gate is closed. */
+        private fun permissionReason(block: PermissionBlock): String =
+            when (block) {
+                PermissionBlock.NONE -> ""
+                PermissionBlock.CLOSED -> s(
+                    "Room sedang ditutup: tidak bisa kirim/ubah sampai pemilik membuka lagi. Riwayat tetap bisa dibaca, draftmu tetap tersimpan.",
+                    "The room is closed: nothing can be sent or changed until the owner reopens it. History stays readable and your draft is kept."
+                )
+                PermissionBlock.OBSERVER -> s(
+                    "Kamu pengamat di room ini (hanya membaca): tidak bisa kirim pesan/DM/lampiran atau mengubah tugas, apa pun izin di daftar anggota. Minta pemilik mengubah peranmu jadi anggota biasa.",
+                    "You are an observer in this room (read only): you cannot send messages/DMs/attachments or change tasks, whatever the member-list permissions say. Ask the owner to make you a regular member."
+                )
+                PermissionBlock.NO_POST -> s(
+                    "Izin kirim pesan ke room kamu dimatikan pemilik (can_post). Kamu tetap bisa membaca; minta pemilik menyalakannya di Izin & peran kerja.",
+                    "Your permission to post to the room is switched off by the owner (can_post). You can still read; ask the owner to switch it back on under Permissions & work role."
+                )
+                PermissionBlock.NO_DM -> s(
+                    "Izin DM kamu dimatikan pemilik (can_dm). Kamu tetap bisa membaca DM lama; minta pemilik menyalakannya di Izin & peran kerja.",
+                    "Your DM permission is switched off by the owner (can_dm). You can still read old DMs; ask the owner to switch it back on under Permissions & work role."
+                )
+                PermissionBlock.NO_TASKS -> s(
+                    "Izin mengubah tugas kamu dimatikan pemilik (can_tasks). Tugas tetap bisa dibaca.",
+                    "Your permission to change tasks is switched off by the owner (can_tasks). Tasks stay readable."
+                )
+                PermissionBlock.NO_MEDIA -> s(
+                    "Izin kirim lampiran kamu dimatikan pemilik (can_media). Pesan teks tetap bisa dikirim bila izin pesannya menyala.",
+                    "Your attachment permission is switched off by the owner (can_media). Text messages still work if that permission is on."
+                )
+            }
+
+        private fun permissionKeyLabel(key: String): String =
+            when (key) {
+                "post" -> s("kirim ke room", "post to room")
+                "dm" -> s("DM", "DM")
+                "tasks" -> s("ubah tugas", "change tasks")
+                "media" -> s("kirim lampiran", "send attachments")
+                else -> key
+            }
+
+        /** Draft of the channel on screen (room or one DM). */
+        private fun currentDraft(room: SavedRoom): String =
+            activeDmPeer?.let { room.dmDrafts[it].orEmpty() }
+                ?: room.draft
+
+        private fun setCurrentDraft(room: SavedRoom, text: String) {
+            val peer = activeDmPeer
+            if (peer == null) {
+                room.draft = text
+            } else if (text.isEmpty()) {
+                room.dmDrafts.remove(peer)
+            } else {
+                room.dmDrafts[peer] = text
+            }
+        }
+
+        /**
+         * Switch Room <-> DM channel. Drafts are captured and
+         * persisted per channel first, so nothing half-written
+         * is lost; the quote only reappears in its own channel.
+         */
+        private fun switchChannel(peer: String?) {
+            captureDrafts()
+            activeDmPeer = peer
+            RoomNotifyRuntime.openDmPeer = peer
+            // Opening a channel reads it: that channel's
+            // unread clears, the other channel's stays.
+            openSlug?.let { slug ->
+                RoomNotifyEngine.markRoomRead(
+                    this@MainActivity, slug, lastMessageId, peer
+                )
+            }
+            messagesSig = ""
+            persistAll()
+            render()
+        }
+
+        private fun openDm(peer: String) {
+            if (peer !in openDmPeers) openDmPeers.add(peer)
+            switchChannel(peer)
+        }
+
+        private fun closeDm(peer: String) {
+            captureDrafts()
+            openDmPeers.remove(peer)
+            if (activeDmPeer == peer) {
+                activeDmPeer = null
+                RoomNotifyRuntime.openDmPeer = null
+            }
+            messagesSig = ""
+            // The DM draft stays saved for that peer; closing
+            // the chip only leaves the channel.
+            persistAll()
+            render()
         }
 
         /** Plain words for a room alert mode, no jargon. */
@@ -4445,7 +4802,9 @@ class MainActivity : AppCompatActivity() {
             designatedField?.let { designatedName = it.text.toString() }
             val room = currentRoom()
             if (room != null) {
-                messageField?.let { room.draft = it.text.toString() }
+                messageField?.let {
+                    setCurrentDraft(room, it.text.toString())
+                }
             }
         }
 
@@ -4489,6 +4848,9 @@ class MainActivity : AppCompatActivity() {
             // cursor itself catches up when the load lands
             // (refreshDetail marks read up to lastMessageId).
             RoomNotifyRuntime.openRoomSlug = room.slug
+            RoomNotifyRuntime.openDmPeer = null
+            // Room channel only: unread DMs survive opening
+            // the room until their own channel is opened.
             RoomNotifyEngine.markRoomRead(this@MainActivity, room.slug)
             room.lastOpenedMs = System.currentTimeMillis()
             modeChoice = room.mode
@@ -4500,6 +4862,9 @@ class MainActivity : AppCompatActivity() {
             replyToId = 0L
             replyToFrom = ""
             replyToExcerpt = ""
+            replyChannelPeer = null
+            openDmPeers.clear()
+            activeDmPeer = null
             messagesSig = ""
             pendingMediaList.clear()
             mediaProgress = ""
@@ -4540,12 +4905,15 @@ class MainActivity : AppCompatActivity() {
             invalidateRefresh()
             pollHandler.removeCallbacks(pollRunnable)
             openSlug = null
+            openDmPeers.clear()
+            activeDmPeer = null
             RoomNotifyRuntime.openRoomSlug = null
+            RoomNotifyRuntime.openDmPeer = null
             persistAll()
             render(scrollTop = true)
         }
 
-        private fun closePage() {
+        fun closePage() {
             captureDrafts()
             invalidateRefresh()
             // Encrypted rooms only: the legacy plaintext "invite"
@@ -4554,6 +4922,7 @@ class MainActivity : AppCompatActivity() {
             persistAll()
             pollHandler.removeCallbacks(pollRunnable)
             RoomNotifyRuntime.openRoomSlug = null
+            RoomNotifyRuntime.openDmPeer = null
             if (activeRoomPage === this) activeRoomPage = null
             backCallback?.remove()
             backCallback = null
@@ -4680,7 +5049,7 @@ class MainActivity : AppCompatActivity() {
                                 "✓ Mark as read"
                             )
                         ) {
-                            RoomNotifyEngine.markRoomRead(
+                            RoomNotifyEngine.markAllRoomRead(
                                 this@MainActivity, room.slug
                             )
                             render()
@@ -5510,9 +5879,78 @@ class MainActivity : AppCompatActivity() {
             }
 
             // --- messages ---
+            val dmPeer = activeDmPeer
             content.addView(
-                sectionTitle(s("Pesan di room", "Room messages"))
+                sectionTitle(
+                    if (dmPeer == null) {
+                        s("Pesan di room", "Room messages")
+                    } else {
+                        s("DM dengan $dmPeer", "DM with $dmPeer")
+                    }
+                )
             )
+            // Channel chips: Room | DM <name> (+ close). Only
+            // channels the user opened; DM history for a peer
+            // opens from that member's DM button.
+            val chipRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            fun chipParams() = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6) }
+            chipRow.addView(
+                smallButton(
+                    (if (dmPeer == null) "✓ " else "") +
+                        s("Room", "Room")
+                ) { switchChannel(null) }
+                    .apply { layoutParams = chipParams() }
+            )
+            for (peer in openDmPeers.toList()) {
+                chipRow.addView(
+                    smallButton(
+                        (if (peer == dmPeer) "✓ " else "") +
+                            "DM $peer"
+                    ) { switchChannel(peer) }
+                        .apply { layoutParams = chipParams() }
+                )
+                chipRow.addView(
+                    smallButton("✕") { closeDm(peer) }.apply {
+                        layoutParams = chipParams()
+                        contentDescription = s(
+                            "Tutup DM $peer (draft tetap tersimpan)",
+                            "Close DM $peer (draft stays saved)"
+                        )
+                    }
+                )
+            }
+            content.addView(
+                HorizontalScrollView(this@MainActivity).apply {
+                    isHorizontalScrollBarEnabled = false
+                    addView(chipRow)
+                }
+            )
+            if (dmPeer != null) {
+                content.addView(
+                    wrapLabel(
+                        s(
+                            "🔒 DM pribadi: hanya kamu dan $dmPeer yang bisa membaca pesan di sini. Lampiran tidak bisa dikirim lewat DM — kirim file di channel Room, atau kirim link-nya di sini.",
+                            "🔒 Private DM: only you and $dmPeer can read messages here. Attachments cannot be sent by DM — send files in the Room channel, or send their link here."
+                        )
+                    )
+                )
+                val peerBlock = dmPeerBlockFor(dmPeer)
+                if (peerBlock != DmPeerBlock.NONE) {
+                    content.addView(
+                        wrapLabel(
+                            "⚠ " + dmPeerBlockReason(
+                                dmPeer, peerBlock
+                            ),
+                            color = danger
+                        )
+                    )
+                }
+            }
             messagesBox = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
             }
@@ -5520,12 +5958,20 @@ class MainActivity : AppCompatActivity() {
             renderMessages(room)
             content.addView(
                 wrapLabel(
-                    s("Tulis pesan", "Write a message"),
+                    if (dmPeer == null) {
+                        s("Tulis pesan", "Write a message")
+                    } else {
+                        s(
+                            "Tulis DM ke $dmPeer",
+                            "Write a DM to $dmPeer"
+                        )
+                    },
                     bold = true, color = ink
                 )
             )
-            // Scenario starters fill the box, never send.
-            content.addView(
+            // Scenario starters fill the box, never send. Room
+            // only: they address @all, which is wrong in a DM.
+            if (dmPeer == null) content.addView(
                 wrapLabel(
                     s(
                         "Mulai dari skenario (mengisi kotak, tidak langsung kirim):",
@@ -5561,13 +6007,13 @@ class MainActivity : AppCompatActivity() {
                     }
                 )
             }
-            content.addView(
+            if (dmPeer == null) content.addView(
                 HorizontalScrollView(this@MainActivity).apply {
                     isHorizontalScrollBarEnabled = false
                     addView(scenarioRow)
                 }
             )
-            if (replyToId > 0L) {
+            if (replyToId > 0L && replyChannelPeer == dmPeer) {
                 val chip = cardBox()
                 chip.addView(
                     wrapLabel(
@@ -5585,14 +6031,25 @@ class MainActivity : AppCompatActivity() {
                         replyToId = 0L
                         replyToFrom = ""
                         replyToExcerpt = ""
+                        replyChannelPeer = null
                         render()
                     }
                 )
                 content.addView(chip)
             }
             messageField = field(
-                s("Tulis pesan di sini", "Write your message here"),
-                room.draft,
+                if (dmPeer == null) {
+                    s(
+                        "Tulis pesan di sini",
+                        "Write your message here"
+                    )
+                } else {
+                    s(
+                        "Tulis DM ke $dmPeer di sini",
+                        "Write your DM to $dmPeer here"
+                    )
+                },
+                currentDraft(room),
                 android.text.InputType.TYPE_CLASS_TEXT or
                     android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                     android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES,
@@ -5600,11 +6057,50 @@ class MainActivity : AppCompatActivity() {
             )
             messageField?.let { installRoomPaste(it) }
             content.addView(messageField)
+            val sendBlock = gate(
+                room,
+                if (dmPeer == null) {
+                    RoomPermissionAction.POST
+                } else {
+                    RoomPermissionAction.DM
+                }
+            )
+            val dmPeerBlock = dmPeer?.let { dmPeerBlockFor(it) }
+                ?: DmPeerBlock.NONE
             content.addView(
                 fullButton(
-                    s("Kirim ke room", "Send to room"), primary = true
-                ) { sendMessage(room) }
+                    if (dmPeer == null) {
+                        s("Kirim ke room", "Send to room")
+                    } else {
+                        s("Kirim DM ke $dmPeer", "Send DM to $dmPeer")
+                    },
+                    primary = true
+                ) { sendMessage(room) }.apply {
+                    isEnabled = sendBlock == PermissionBlock.NONE &&
+                        dmPeerBlock == DmPeerBlock.NONE
+                }
             )
+            if (sendBlock != PermissionBlock.NONE) {
+                content.addView(
+                    wrapLabel(
+                        permissionReason(sendBlock), color = danger
+                    )
+                )
+            } else if (dmPeer != null &&
+                dmPeerBlock != DmPeerBlock.NONE
+            ) {
+                content.addView(
+                    wrapLabel(
+                        dmPeerBlockReason(dmPeer, dmPeerBlock),
+                        color = danger
+                    )
+                )
+            }
+            val mediaBlock = gate(
+                room, RoomPermissionAction.MEDIA
+            )
+            val attachEnabled = dmPeer == null &&
+                mediaBlock == PermissionBlock.NONE
             content.addView(
                 fullButton(
                     s(
@@ -5626,7 +6122,7 @@ class MainActivity : AppCompatActivity() {
                             error = true
                         )
                     }
-                }
+                }.apply { isEnabled = attachEnabled }
             )
             content.addView(
                 fullButton(
@@ -5638,16 +6134,51 @@ class MainActivity : AppCompatActivity() {
                     if (canAttachMedia(room)) {
                         pasteAttachmentFromClipboard()
                     }
-                }
+                }.apply { isEnabled = attachEnabled }
             )
             content.addView(
                 wrapLabel(
-                    attachmentLimitNote(
-                        uiLang == UiLanguage.INDONESIAN
-                    )
+                    when {
+                        dmPeer != null -> s(
+                            "Lampiran dimatikan di DM: file hanya bisa dikirim di channel Room. Draft DM-mu tidak hilang kalau pindah channel.",
+                            "Attachments are off in DMs: files can only be sent in the Room channel. Your DM draft is kept when you switch channels."
+                        )
+                        mediaBlock != PermissionBlock.NONE ->
+                            permissionReason(mediaBlock)
+                        else -> attachmentLimitNote(
+                            uiLang == UiLanguage.INDONESIAN
+                        )
+                    }
                 )
             )
-            if (pendingMediaList.isNotEmpty()) {
+            if (pendingMediaList.isNotEmpty() && dmPeer != null) {
+                val box = cardBox()
+                box.addView(
+                    wrapLabel(
+                        s(
+                            "${pendingMediaList.size} lampiran menunggu di channel Room (tidak bisa dikirim lewat DM): " +
+                                pendingMediaList.joinToString(", ") {
+                                    it.name
+                                },
+                            "${pendingMediaList.size} attachment(s) are waiting in the Room channel (they cannot be sent by DM): " +
+                                pendingMediaList.joinToString(", ") {
+                                    it.name
+                                }
+                        ),
+                        color = ink
+                    )
+                )
+                box.addView(
+                    fullButton(
+                        s(
+                            "Pindah ke channel Room untuk kirim lampiran",
+                            "Switch to the Room channel to send attachments"
+                        )
+                    ) { switchChannel(null) }
+                )
+                content.addView(box)
+            }
+            if (pendingMediaList.isNotEmpty() && dmPeer == null) {
                 val box = cardBox()
                 box.addView(
                     wrapLabel(
@@ -5826,10 +6357,20 @@ class MainActivity : AppCompatActivity() {
                 }
                 box.addView(
                     wrapLabel(
-                        s(
-                            "Caption (boleh kosong): tulis di kotak pesan di atas; caption menempel di lampiran pertama. Tiap lampiran terkirim sebagai pesan sendiri.",
-                            "Caption (optional): write it in the message box above; it rides on the first attachment. Each attachment is sent as its own message."
-                        )
+                        if (gate(
+                                room, RoomPermissionAction.POST
+                            ) == PermissionBlock.NO_POST
+                        ) {
+                            s(
+                                "Caption dimatikan untukmu: izin kirim pesan (can_post) mati, jadi kosongkan kotak pesan dan kirim file-nya saja (izin lampiran can_media menyala). Tiap lampiran terkirim sebagai pesan sendiri.",
+                                "Captions are off for you: your post permission (can_post) is off, so clear the message box and send the file alone (your can_media attachment permission is on). Each attachment is sent as its own message."
+                            )
+                        } else {
+                            s(
+                                "Caption (boleh kosong): tulis di kotak pesan di atas; caption menempel di lampiran pertama. Tiap lampiran terkirim sebagai pesan sendiri.",
+                                "Caption (optional): write it in the message box above; it rides on the first attachment. Each attachment is sent as its own message."
+                            )
+                        }
                     )
                 )
                 mediaProgressView = wrapLabel(mediaProgress, color = ink)
@@ -5862,13 +6403,11 @@ class MainActivity : AppCompatActivity() {
             content.addView(
                 wrapLabel(
                     when {
-                        room.closed -> s(
-                            "Room sedang ditutup: pesan baru ditolak sampai pemilik membuka lagi.",
-                            "The room is closed: new messages are rejected until the owner reopens it."
-                        )
-                        room.myRole == "observer" -> s(
-                            "Kamu pengamat di room ini: bisa membaca, tidak bisa kirim.",
-                            "You are an observer in this room: you can read, but not send."
+                        sendBlock != PermissionBlock.NONE ->
+                            permissionReason(sendBlock)
+                        dmPeer != null -> s(
+                            "DM hanya dibaca kamu dan $dmPeer.",
+                            "This DM is read only by you and $dmPeer."
                         )
                         room.mode == "chain" -> s(
                             "Mode estafet: hanya yang sedang giliran yang bisa kirim. Giliran tampil di atas.",
@@ -6043,8 +6582,8 @@ class MainActivity : AppCompatActivity() {
             content.addView(
                 wrapLabel(
                     s(
-                        "Ekspor menyimpan semua pesan ROOM \"${room.displayTitle()}\" ini ke file (tanpa token/kunci, aman dibagikan sebagai transkrip; lampiran hanya disebut namanya, isinya tidak ikut). .json = lengkap untuk diimpor lagi (HP/desktop), .md = transkrip yang enak dibaca dan juga bisa diimpor. Impor mengirim ulang pesan dari file ekspor KE ROOM INI sebagai kamu (${room.myName}).",
-                        "Export saves every message in THIS ROOM \"${room.displayTitle()}\" to a file (no tokens/keys, safe to share as a transcript; attachments are named only, their contents are not included). .json = complete, for importing again (phone/desktop); .md = a readable transcript that also imports. Import re-posts messages from an export file INTO THIS ROOM as you (${room.myName})."
+                        "Ekspor menyimpan semua pesan ROOM \"${room.displayTitle()}\" ini ke file, termasuk DM yang bisa kamu baca (ditandai dm_to; tanpa token/kunci, lampiran hanya disebut namanya). .json = lengkap untuk diimpor lagi (HP/desktop), .md = transkrip yang enak dibaca dan juga bisa diimpor. Impor mengirim ulang pesan room dari file KE ROOM INI sebagai kamu (${room.myName}); pesan DM di file DILEWATI dan dihitung, tidak pernah jadi pesan room.",
+                        "Export saves every message in THIS ROOM \"${room.displayTitle()}\" to a file, including DMs you can read (marked dm_to; no tokens/keys, attachments named only). .json = complete, for importing again (phone/desktop); .md = a readable transcript that also imports. Import re-posts room messages from a file INTO THIS ROOM as you (${room.myName}); DM messages in the file are SKIPPED and counted, never turned into room posts."
                     )
                 )
             )
@@ -6087,19 +6626,12 @@ class MainActivity : AppCompatActivity() {
                         "⬆ Import ROOM chat from an export file (.json/.md) into this room"
                     )
                 ) {
-                    if (room.closed || room.myRole == "observer") {
+                    val importBlock = gate(
+                        room, RoomPermissionAction.POST
+                    )
+                    if (importBlock != PermissionBlock.NONE) {
                         announce(
-                            if (room.closed) {
-                                s(
-                                    "✗ Room sedang ditutup, jadi impor tidak bisa dikirim. Pemilik room bisa membukanya lagi dulu.",
-                                    "✗ The room is closed, so the import cannot be posted. The owner can reopen it first."
-                                )
-                            } else {
-                                s(
-                                    "✗ Kamu pengamat di room ini (hanya membaca), jadi tidak bisa impor. Minta pemilik mengubah peranmu jadi anggota biasa.",
-                                    "✗ You are an observer in this room (read only), so you cannot import. Ask the owner to make you a regular member."
-                                )
-                            },
+                            "✗ " + permissionReason(importBlock),
                             error = true
                         )
                         return@fullButton
@@ -6130,7 +6662,15 @@ class MainActivity : AppCompatActivity() {
             }
             content.addView(tasksBox)
             renderTasks(room)
-            if (room.myRole != "observer") {
+            val taskBlock = gate(room, RoomPermissionAction.TASKS)
+            if (taskBlock != PermissionBlock.NONE) {
+                content.addView(
+                    wrapLabel(
+                        permissionReason(taskBlock), color = danger
+                    )
+                )
+            }
+            if (taskBlock == PermissionBlock.NONE) {
                 content.addView(
                     wrapLabel(
                         s("Tugas baru", "New task"),
@@ -6402,6 +6942,10 @@ class MainActivity : AppCompatActivity() {
                     lines.append(" (").append(roleLabel(room.myRole))
                         .append(")")
                 }
+                val myWorkRole = myPermissions(room).workRole
+                if (myWorkRole.isNotEmpty()) {
+                    lines.append(" · 🏷 ").append(myWorkRole)
+                }
             }
             val turn = optStringAny(info, "turn", "next_turn", "turn_name")
             val designated = optStringAny(
@@ -6470,26 +7014,143 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        /**
+         * One validated side-chat marker as a card: label,
+         * account, Buka side chat (opens that thread in the
+         * named local account) + Salin link. Broken markers
+         * never reach here — they stay plain message text.
+         */
+        private fun sideChatCard(link: SideChatLink): LinearLayout {
+            val box = cardBox()
+            box.addView(
+                wrapLabel(
+                    "💬 " + link.label.ifBlank {
+                        s("Side chat", "Side chat")
+                    },
+                    bold = true, color = ink
+                )
+            )
+            box.addView(
+                wrapLabel(
+                    s(
+                        "Side chat di akun ${link.account}. " +
+                            "Ketuk Buka side chat untuk membuka " +
+                            "thread-nya di akun itu (tab Chat).",
+                        "Side chat in account ${link.account}. " +
+                            "Tap Open side chat to open its " +
+                            "thread in that account (Chat tab)."
+                    )
+                )
+            )
+            box.addView(
+                fullButton(
+                    s("Buka side chat", "Open side chat"),
+                    primary = true
+                ) { openSideChatLink(link) }
+            )
+            box.addView(
+                fullButton(s("Salin link", "Copy link")) {
+                    copyToClipboard(
+                        link.url,
+                        s(
+                            "✓ Link side chat tersalin.",
+                            "✓ Side chat link copied."
+                        )
+                    )
+                }
+            )
+            return box
+        }
+
+        /**
+         * Message body with side-chat markers lifted out as
+         * cards; the text around them (broken markers
+         * included) renders exactly as written.
+         */
+        private fun addMessageBody(card: LinearLayout, body: String) {
+            val links = parseSideChatLinks(body)
+            if (links.isEmpty()) {
+                card.addView(
+                    wrapLabel(body, color = ink).apply {
+                        setTextIsSelectable(true)
+                    }
+                )
+                return
+            }
+            var pos = 0
+            for (link in links) {
+                val before = body.substring(pos, link.start).trim()
+                if (before.isNotEmpty()) {
+                    card.addView(
+                        wrapLabel(before, color = ink).apply {
+                            setTextIsSelectable(true)
+                        }
+                    )
+                }
+                card.addView(sideChatCard(link))
+                pos = link.end
+            }
+            val after = body.substring(pos).trim()
+            if (after.isNotEmpty()) {
+                card.addView(
+                    wrapLabel(after, color = ink).apply {
+                        setTextIsSelectable(true)
+                    }
+                )
+            }
+        }
+
         private fun renderMessages(room: SavedRoom) {
             val box = messagesBox ?: return
             // Polling re-renders every few seconds; rebuilding the
             // cards would restart videos/downloads, so skip when
             // the message set is unchanged.
-            val sig = detailLoaded.toString() + "|" + messages.joinToString(",") {
-                it.optLong("id", 0L).toString() + ":" +
-                    (parseMediaMeta(it.optJSONObject("media"))?.id ?: "")
+            val dmPeer = activeDmPeer
+            // Only this channel's messages: room shows no DMs,
+            // a DM shows only mine with that peer. A DM between
+            // other people matches no channel and stays hidden.
+            val visible = messages.filter {
+                messageInChannel(it, room.myName, dmPeer)
             }
+            val sendBlock = gate(
+                room,
+                if (dmPeer == null) {
+                    RoomPermissionAction.POST
+                } else {
+                    RoomPermissionAction.DM
+                }
+            )
+            val peerBlock = dmPeer?.let { dmPeerBlockFor(it) }
+                ?: DmPeerBlock.NONE
+            val sig = detailLoaded.toString() + "|" +
+                (dmPeer ?: "") + "|" + sendBlock + "|" +
+                peerBlock + "|" +
+                visible.joinToString(",") {
+                    it.optLong("id", 0L).toString() + ":" +
+                        (messageDmTo(it) ?: "") + ":" +
+                        messageFromWorkRole(it) + ":" +
+                        (parseMediaMeta(
+                            it.optJSONObject("media")
+                        )?.id ?: "")
+                }
             if (sig == messagesSig && box.childCount > 0) return
             messagesSig = sig
             box.removeAllViews()
-            if (messages.isEmpty()) {
+            if (visible.isEmpty()) {
                 box.addView(
                     wrapLabel(
                         if (detailLoaded) {
-                            s(
-                                "Belum ada pesan di room ini. Tulis pesan pertama di bawah.",
-                                "No messages in this room yet. Write the first one below."
-                            )
+                            if (dmPeer == null) {
+                                s(
+                                    "Belum ada pesan di room ini. Tulis pesan pertama di bawah.",
+                                    "No messages in this room yet. Write the first one below."
+                                )
+                            } else {
+                                s(
+                                    "Belum ada DM dengan $dmPeer. Tulis DM pertama di bawah — hanya kalian berdua yang bisa membacanya.",
+                                    "No DMs with $dmPeer yet. Write the first DM below — only the two of you can read it."
+                                )
+                            }
                         } else {
                             s(
                                 "Memuat pesan… (bila lama, ketuk Muat ulang room)",
@@ -6500,7 +7161,7 @@ class MainActivity : AppCompatActivity() {
                 )
                 return
             }
-            for (message in messages) {
+            for (message in visible) {
                 val from = optStringAny(message, "from", "name", "sender")
                 val body = message.optString("body")
                 val card = cardBox()
@@ -6513,12 +7174,19 @@ class MainActivity : AppCompatActivity() {
                 if (from == room.myName) {
                     head.append(s(" (kamu)", " (you)"))
                 }
+                val fromWorkRole = messageFromWorkRole(message)
+                if (fromWorkRole.isNotEmpty()) {
+                    head.append(" · 🏷 ").append(fromWorkRole)
+                }
+                if (messageDmTo(message) != null) {
+                    head.append(" · 🔒 DM")
+                }
                 card.addView(
                     wrapLabel(head.toString(), bold = true, color = ink)
                 )
                 val replyTo = message.optLong("reply_to", 0L)
                 if (replyTo > 0L) {
-                    val quoted = messages.firstOrNull {
+                    val quoted = visible.firstOrNull {
                         it.optLong("id", 0L) == replyTo
                     }
                     card.addView(
@@ -6540,18 +7208,15 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
                 if (body.isNotEmpty()) {
-                    card.addView(
-                        wrapLabel(body, color = ink).apply {
-                            setTextIsSelectable(true)
-                        }
-                    )
+                    addMessageBody(card, body)
                 }
                 parseMediaMeta(message.optJSONObject("media"))?.let { meta ->
                     renderMediaInCard(room, meta, card)
                 }
                 val msgId = message.optLong("id", 0L)
-                if (msgId > 0L && !room.closed &&
-                    room.myRole != "observer"
+                if (msgId > 0L &&
+                    sendBlock == PermissionBlock.NONE &&
+                    peerBlock == DmPeerBlock.NONE
                 ) {
                     card.addView(
                         smallButton(s("Balas", "Reply")) {
@@ -6560,6 +7225,7 @@ class MainActivity : AppCompatActivity() {
                             replyToFrom = from
                             replyToExcerpt =
                                 quoteExcerpt(body.ifEmpty { "📎" })
+                            replyChannelPeer = dmPeer
                             render()
                         }
                     )
@@ -6693,7 +7359,76 @@ class MainActivity : AppCompatActivity() {
                 ) {
                     meta.append("\n").append(note)
                 }
+                val perms = parseMemberPermissions(member)
+                if (perms.workRole.isNotEmpty()) {
+                    meta.append("\n🏷 ").append(perms.workRole)
+                }
+                // Owner is exempt from can_*: a stale off
+                // switch on the owner row limits nothing.
+                val limited = if (role == "owner") {
+                    emptyList()
+                } else {
+                    limitedPermissionKeys(perms)
+                }
+                if (limited.isNotEmpty()) {
+                    meta.append("\n").append(
+                        s(
+                            "Izin terbatas: tidak bisa " +
+                                limited.joinToString(", ") {
+                                    permissionKeyLabel(it)
+                                } + ".",
+                            "Limited permissions: cannot " +
+                                limited.joinToString(", ") {
+                                    permissionKeyLabel(it)
+                                } + "."
+                        )
+                    )
+                }
+                if (role == "observer") {
+                    meta.append("\n").append(
+                        s(
+                            "Pengamat = hanya membaca: izin kirim/DM/tugas/lampiran tidak berlaku sampai pemilik mengubahnya jadi anggota biasa.",
+                            "Observer = read only: post/DM/task/attachment permissions do not apply until the owner makes them a regular member."
+                        )
+                    )
+                }
                 card.addView(wrapLabel(meta.toString()))
+                if (canDmMember(
+                        room.myName, name,
+                        member.optBoolean("revoked", false)
+                    )
+                ) {
+                    card.addView(
+                        fullButton(s("💬 DM $name", "💬 DM $name")) {
+                            if (blockedByOldSchema("dm_post")) {
+                                return@fullButton
+                            }
+                            openDm(name)
+                        }
+                    )
+                }
+                if (canEditMemberPermissions(
+                        iAmOwner, role,
+                        member.optBoolean("revoked", false)
+                    )
+                ) {
+                    card.addView(
+                        fullButton(
+                            s(
+                                "Izin & peran kerja $name",
+                                "Permissions & work role for $name"
+                            )
+                        ) {
+                            if (blockedByOldSchema(
+                                    "set_permissions"
+                                )
+                            ) {
+                                return@fullButton
+                            }
+                            permissionsDialog(room, name, perms, role)
+                        }
+                    )
+                }
                 // Rename and the observer toggle stay visible
                 // without opening Advanced: hiding them under a
                 // toggle below the member list read as "feature
@@ -6885,7 +7620,9 @@ class MainActivity : AppCompatActivity() {
                 )
                 return
             }
-            val canEdit = room.myRole != "observer"
+            val canEdit = gate(
+                room, RoomPermissionAction.TASKS
+            ) == PermissionBlock.NONE
             for (i in 0 until tasks.length()) {
                 val task = tasks.optJSONObject(i) ?: continue
                 val id = task.optLong("id", -1L)
@@ -7056,24 +7793,41 @@ class MainActivity : AppCompatActivity() {
 
         private fun sendMessage(room: SavedRoom) {
             captureDrafts()
-            if (room.closed || room.myRole == "observer") {
+            val dmPeer = activeDmPeer
+            if (dmPeer != null && blockedByOldSchema("dm_post")) {
+                return
+            }
+            val sendBlock = gate(
+                room,
+                if (dmPeer == null) {
+                    RoomPermissionAction.POST
+                } else {
+                    RoomPermissionAction.DM
+                }
+            )
+            if (sendBlock != PermissionBlock.NONE) {
                 announce(
-                    if (room.closed) {
-                        s(
-                            "✗ Room sedang ditutup, pesan tidak bisa dikirim sampai pemilik membuka lagi. Draftmu tetap tersimpan.",
-                            "✗ The room is closed, messages cannot be sent until the owner reopens it. Your draft is kept."
-                        )
-                    } else {
-                        s(
-                            "✗ Kamu pengamat di room ini: bisa membaca, tidak bisa kirim. Draftmu tetap tersimpan.",
-                            "✗ You are an observer in this room: you can read, but not send. Your draft is kept."
-                        )
-                    },
+                    "✗ " + permissionReason(sendBlock),
                     error = true
                 )
                 return
             }
-            val text = room.draft.trim()
+            if (dmPeer != null) {
+                val peerBlock = dmPeerBlockFor(dmPeer)
+                if (peerBlock != DmPeerBlock.NONE) {
+                    announce(
+                        "✗ " + dmPeerBlockReason(
+                            dmPeer, peerBlock
+                        ) + s(
+                            " Draftmu tetap tersimpan.",
+                            " Your draft is kept."
+                        ),
+                        error = true
+                    )
+                    return
+                }
+            }
+            val text = currentDraft(room).trim()
             if (text.isEmpty()) {
                 setStatus(
                     s(
@@ -7085,38 +7839,90 @@ class MainActivity : AppCompatActivity() {
                 return
             }
             if (!beginBusy()) return
-            setStatus(s("Mengirim ke room…", "Sending to the room…"))
-            val started = rpcRoom(
-                room,
+            setStatus(
+                if (dmPeer == null) {
+                    s("Mengirim ke room…", "Sending to the room…")
+                } else {
+                    s(
+                        "Mengirim DM ke $dmPeer…",
+                        "Sending DM to $dmPeer…"
+                    )
+                }
+            )
+            // Quote only inside its own channel; a quote from
+            // another channel is never attached here.
+            val replyParam = if (replyToId > 0L &&
+                replyChannelPeer == dmPeer
+            ) {
+                replyToId
+            } else {
+                null
+            }
+            val variants = if (dmPeer == null) {
                 listOf(
                     variant(
                         room, "roomchat_post",
                         "p_body" to text,
-                        "p_reply_to" to if (replyToId > 0L) {
-                            replyToId
-                        } else {
-                            null
-                        },
+                        "p_reply_to" to replyParam,
                         "p_client_id" to UUID.randomUUID().toString()
                     )
                 )
-            ) { code, _, raw ->
+            } else {
+                listOf(
+                    variant(
+                        room, "roomchat_dm_post",
+                        "p_to" to dmPeer,
+                        "p_body" to text,
+                        "p_reply_to" to replyParam,
+                        "p_client_id" to UUID.randomUUID().toString()
+                    )
+                )
+            }
+            val started = rpcRoom(room, variants) { code, _, raw ->
                 if (code in 200..299) {
                     // Only clear what was sent: text typed
                     // while the send was in flight is a new
-                    // draft, not part of this message.
-                    if (room.draft.trim() == text) {
-                        room.draft = ""
-                        messageField?.setText("")
+                    // draft, not part of this message. The
+                    // channel may have switched meanwhile, so
+                    // clear that channel's draft, not the
+                    // field now on screen.
+                    val sentDraft = if (dmPeer == null) {
+                        room.draft
+                    } else {
+                        room.dmDrafts[dmPeer].orEmpty()
                     }
-                    replyToId = 0L
-                    replyToFrom = ""
-                    replyToExcerpt = ""
+                    if (sentDraft.trim() == text) {
+                        if (dmPeer == null) {
+                            room.draft = ""
+                        } else {
+                            room.dmDrafts.remove(dmPeer)
+                        }
+                        if (activeDmPeer == dmPeer) {
+                            messageField?.setText("")
+                        }
+                    }
+                    if (replyChannelPeer == dmPeer) {
+                        replyToId = 0L
+                        replyToFrom = ""
+                        replyToExcerpt = ""
+                        replyChannelPeer = null
+                    }
                     persistAll()
                     afterRoomAction(
                         room, code, raw,
-                        s("✓ Terkirim ke room.", "✓ Sent to the room.")
+                        if (dmPeer == null) {
+                            s(
+                                "✓ Terkirim ke room.",
+                                "✓ Sent to the room."
+                            )
+                        } else {
+                            s(
+                                "✓ DM terkirim ke $dmPeer.",
+                                "✓ DM sent to $dmPeer."
+                            )
+                        }
                     )
+                    if (activeDmPeer == dmPeer) render()
                 } else {
                     afterRoomAction(room, code, raw, "")
                 }
@@ -7632,23 +8438,20 @@ class MainActivity : AppCompatActivity() {
         /** Attach/paste gate: observer and closed rooms explain
          *  themselves at tap time, before any file is picked. */
         private fun canAttachMedia(room: SavedRoom): Boolean {
-            if (room.closed) {
+            if (activeDmPeer != null) {
                 announce(
                     s(
-                        "✗ Room sedang ditutup, lampiran tidak bisa dikirim sampai pemilik membuka lagi.",
-                        "✗ The room is closed, attachments cannot be sent until the owner reopens it."
+                        "✗ Lampiran tidak bisa dikirim lewat DM. Pindah ke channel Room untuk kirim file, atau kirim link-nya di DM.",
+                        "✗ Attachments cannot be sent by DM. Switch to the Room channel to send files, or send their link in the DM."
                     ),
                     error = true
                 )
                 return false
             }
-            if (room.myRole == "observer") {
+            val block = gate(room, RoomPermissionAction.MEDIA)
+            if (block != PermissionBlock.NONE) {
                 announce(
-                    s(
-                        "✗ Kamu pengamat di room ini: bisa membaca, tidak bisa kirim lampiran.",
-                        "✗ You are an observer in this room: you can read, but not send attachments."
-                    ),
-                    error = true
+                    "✗ " + permissionReason(block), error = true
                 )
                 return false
             }
@@ -7657,16 +8460,6 @@ class MainActivity : AppCompatActivity() {
 
         private fun sendMedia(room: SavedRoom) {
             captureDrafts()
-            if (replyToId > 0L) {
-                setStatus(
-                    s(
-                        "Balasan berkutipan belum bisa membawa file. Batalkan balasan atau hapus lampirannya, lalu kirim.",
-                        "A quoted reply cannot carry a file yet. Cancel the reply or remove the attachments, then send."
-                    ),
-                    error = true
-                )
-                return
-            }
             if (pendingMediaList.isEmpty()) {
                 setStatus(
                     s(
@@ -7677,22 +8470,51 @@ class MainActivity : AppCompatActivity() {
                 )
                 return
             }
-            if (room.closed) {
+            if (activeDmPeer != null) {
                 setStatus(
                     s(
-                        "✗ Room sedang ditutup, media tidak bisa dikirim sampai pemilik membuka lagi.",
-                        "✗ The room is closed, media cannot be sent until the owner reopens it."
+                        "✗ Lampiran tidak bisa dikirim lewat DM. Pindah ke channel Room dulu; lampirannya tetap menunggu di sana.",
+                        "✗ Attachments cannot be sent by DM. Switch to the Room channel first; the attachments are still waiting there."
                     ),
                     error = true
                 )
                 return
             }
-            if (room.myRole == "observer") {
+            // Only a room-channel quote blocks a file send. A
+            // quote parked in a DM channel is ignored here and
+            // stays waiting in its own channel.
+            if (mediaQuoteBlocks(replyToId, replyChannelPeer)) {
                 setStatus(
                     s(
-                        "✗ Kamu pengamat di room ini: bisa membaca, tidak bisa kirim media.",
-                        "✗ You are an observer in this room: you can read, but not send media."
+                        "Balasan berkutipan belum bisa membawa file. Batalkan balasan atau hapus lampirannya, lalu kirim.",
+                        "A quoted reply cannot carry a file yet. Cancel the reply or remove the attachments, then send."
                     ),
+                    error = true
+                )
+                return
+            }
+            // File needs can_media; a caption is a text post
+            // on the file and additionally needs can_post.
+            // Empty caption = file alone under can_media.
+            val caption = room.draft.trim()
+            val role = room.myRole.ifBlank {
+                memberRow(room.myName)?.optString("role").orEmpty()
+            }
+            val mediaBlock = mediaCaptionBlock(
+                role, room.closed, myPermissions(room), caption
+            )
+            if (mediaBlock != PermissionBlock.NONE) {
+                setStatus(
+                    if (mediaBlock == PermissionBlock.NO_POST &&
+                        caption.isNotEmpty()
+                    ) {
+                        s(
+                            "✗ Caption adalah pesan teks: izin kirim pesan ke room kamu dimatikan pemilik (can_post), jadi caption tidak bisa ikut. Kosongkan kotak pesan untuk kirim file-nya saja (izin lampiran can_media kamu menyala), atau minta pemilik menyalakan can_post. Lampiran dan caption tetap tersimpan.",
+                            "✗ A caption is a text post: your permission to post to the room is switched off by the owner (can_post), so the caption cannot ride along. Clear the message box to send the file alone (your can_media attachment permission is on), or ask the owner to switch can_post back on. The attachments and caption are kept."
+                        )
+                    } else {
+                        "✗ " + permissionReason(mediaBlock)
+                    },
                     error = true
                 )
                 return
@@ -7712,7 +8534,6 @@ class MainActivity : AppCompatActivity() {
                 return
             }
             if (!beginBusy()) return
-            val caption = room.draft.trim()
             val queue = pendingMediaList.toList()
             Thread {
                 val sent = mutableListOf<PendingMedia>()
@@ -7744,7 +8565,9 @@ class MainActivity : AppCompatActivity() {
                         // Text typed during the upload is a new
                         // draft, not the sent caption.
                         room.draft = ""
-                        if (openSlug == room.slug) {
+                        if (openSlug == room.slug &&
+                            activeDmPeer == null
+                        ) {
                             messageField?.setText("")
                         }
                         persistAll()
@@ -9143,6 +9966,33 @@ class MainActivity : AppCompatActivity() {
                         room.memberTokens[newName] = token
                     }
                     if (oldName == room.myName) room.myName = newName
+                    val dmIndex = openDmPeers.indexOf(oldName)
+                    if (dmIndex >= 0) openDmPeers[dmIndex] = newName
+                    if (activeDmPeer == oldName) {
+                        activeDmPeer = newName
+                    }
+                    room.dmDrafts.remove(oldName)?.let { draft ->
+                        room.dmDrafts[newName] = draft
+                    }
+                    // Cached rows still carry the old name and
+                    // the incremental poll never re-sends them:
+                    // remap, or DM history with the renamed
+                    // peer vanishes from its channel.
+                    remapRenamedMember(messages, oldName, newName)
+                    RoomNotifyEngine.renameDmPeerState(
+                        this@MainActivity, room.slug,
+                        oldName, newName
+                    )
+                    if (replyToFrom == oldName) {
+                        replyToFrom = newName
+                    }
+                    if (replyChannelPeer == oldName) {
+                        replyChannelPeer = newName
+                    }
+                    if (designatedName == oldName) {
+                        designatedName = newName
+                    }
+                    messagesSig = ""
                     if (lastInviteName == oldName) {
                         lastInviteName = newName
                         val token = if (newName == room.myName) {
@@ -9265,8 +10115,14 @@ class MainActivity : AppCompatActivity() {
                 afterRoomAction(
                     room, code, raw,
                     s(
-                        "✓ $name dihapus dari room.",
-                        "✓ $name removed from the room."
+                        "✓ $name dihapus dari room." +
+                            if (name in openDmPeers) {
+                                " Channel DM $name tetap bisa dibaca, tapi DM baru tidak bisa dikirim."
+                            } else "",
+                        "✓ $name removed from the room." +
+                            if (name in openDmPeers) {
+                                " The DM $name channel stays readable, but new DMs cannot be sent."
+                            } else ""
                     )
                 )
             }
@@ -9317,6 +10173,252 @@ class MainActivity : AppCompatActivity() {
                         )
                     }
                 )
+            }
+            if (!started) endBusy()
+        }
+
+
+        /**
+         * Owner-only permissions & work-role dialog: free-text
+         * work role with presets, four switches. Observer is
+         * explained, not silently overridden: read-only wins
+         * over every switch until the role changes back.
+         */
+        private fun permissionsDialog(
+            room: SavedRoom,
+            name: String,
+            perms: MemberPermissions,
+            role: String
+        ) {
+            if (role == "owner") {
+                // Server rejects owner targets: owner is exempt
+                // from can_* and must not lock themselves out.
+                announce(
+                    s(
+                        "Pemilik room bebas dari izin can_* dan tidak bisa diubah izinnya, supaya tidak terkunci dari room sendiri.",
+                        "The room owner is exempt from can_* permissions and their permissions cannot be changed, so they cannot lock themselves out of their own room."
+                    )
+                )
+                return
+            }
+            val workRoleField = field(
+                s(
+                    "Peran kerja (boleh kosong, maks " +
+                        "$WORK_ROLE_MAX karakter), " +
+                        "contoh: reviewer",
+                    "Work role (may be empty, max " +
+                        "$WORK_ROLE_MAX characters), " +
+                        "e.g. reviewer"
+                ),
+                perms.workRole,
+                android.text.InputType.TYPE_CLASS_TEXT or
+                    android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            ).apply {
+                // Server cap, enforced while typing so a long
+                // role is never silently cut on save.
+                filters = arrayOf(
+                    android.text.InputFilter.LengthFilter(
+                        WORK_ROLE_MAX
+                    )
+                )
+            }
+            fun check(label: String, checked: Boolean) =
+                CheckBox(this@MainActivity).apply {
+                    text = label
+                    isChecked = checked
+                    textSize = 16f
+                    setTextColor(ink)
+                    minHeight = dp(52)
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                }
+            val canPostBox = check(
+                s(
+                    "Bisa kirim pesan ke room (can_post)",
+                    "Can post to the room (can_post)"
+                ),
+                perms.canPost
+            )
+            val canDmBox = check(
+                s("Bisa DM (can_dm)", "Can DM (can_dm)"),
+                perms.canDm
+            )
+            val canTasksBox = check(
+                s(
+                    "Bisa mengubah tugas (can_tasks)",
+                    "Can change tasks (can_tasks)"
+                ),
+                perms.canTasks
+            )
+            val canMediaBox = check(
+                s(
+                    "Bisa kirim lampiran (can_media)",
+                    "Can send attachments (can_media)"
+                ),
+                perms.canMedia
+            )
+            val box = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(20), dp(8), dp(20), dp(8))
+                addView(
+                    wrapLabel(
+                        s(
+                            "Peran kerja tampil sebagai label 🏷 di daftar anggota dan di pesan $name. Izin yang dimatikan membuat tombolnya nonaktif dengan alasan, bukan gagal diam-diam.",
+                            "The work role shows as a 🏷 label in the member list and on $name's messages. A switched-off permission disables its buttons with a reason, instead of failing silently."
+                        )
+                    )
+                )
+                if (role == "observer") {
+                    addView(
+                        wrapLabel(
+                            s(
+                                "⚠ $name sekarang pengamat (hanya membaca): izin di bawah tidak berlaku sampai kamu menjadikannya anggota biasa lagi.",
+                                "⚠ $name is currently an observer (read only): the permissions below do not apply until you make them a regular member again."
+                            ),
+                            color = danger
+                        )
+                    )
+                }
+                addView(
+                    wrapLabel(
+                        s("Peran kerja", "Work role"),
+                        bold = true, color = ink
+                    )
+                )
+                addView(workRoleField)
+                val presetRow = LinearLayout(this@MainActivity)
+                    .apply { orientation = LinearLayout.HORIZONTAL }
+                for (preset in WORK_ROLE_PRESETS) {
+                    presetRow.addView(
+                        smallButton(preset) {
+                            workRoleField.setText(preset)
+                        }.apply {
+                            layoutParams =
+                                LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams
+                                        .WRAP_CONTENT,
+                                    ViewGroup.LayoutParams
+                                        .WRAP_CONTENT
+                                ).apply { marginEnd = dp(6) }
+                        }
+                    )
+                }
+                presetRow.addView(
+                    smallButton(s("Kosongkan", "Clear")) {
+                        workRoleField.setText("")
+                    }
+                )
+                addView(
+                    HorizontalScrollView(this@MainActivity).apply {
+                        isHorizontalScrollBarEnabled = false
+                        addView(presetRow)
+                    }
+                )
+                addView(canPostBox)
+                addView(canDmBox)
+                addView(canTasksBox)
+                addView(canMediaBox)
+            }
+            val dialog = AlertDialog.Builder(this@MainActivity)
+                .setTitle(
+                    s(
+                        "Izin & peran kerja $name",
+                        "Permissions & work role for $name"
+                    )
+                )
+                .setView(
+                    ScrollView(this@MainActivity).apply {
+                        addView(box)
+                    }
+                )
+                .setPositiveButton(
+                    s("Simpan izin", "Save permissions")
+                ) { _, _ ->
+                    setMemberPermissions(
+                        room, name,
+                        MemberPermissions(
+                            workRole = normalizeWorkRole(
+                                workRoleField.text.toString()
+                            ),
+                            canPost = canPostBox.isChecked,
+                            canDm = canDmBox.isChecked,
+                            canTasks = canTasksBox.isChecked,
+                            canMedia = canMediaBox.isChecked
+                        )
+                    )
+                }
+                .setNegativeButton(s("Batal", "Cancel"), null)
+                .create()
+            dialog.show()
+            enlargeDialog(dialog)
+        }
+
+        private fun setMemberPermissions(
+            room: SavedRoom,
+            name: String,
+            perms: MemberPermissions
+        ) {
+            if (blockedByOldSchema("set_permissions")) return
+            if (!beginBusy()) return
+            setStatus(
+                s(
+                    "Menyimpan izin $name…",
+                    "Saving $name's permissions…"
+                )
+            )
+            val started = rpcRoom(
+                room,
+                listOf(
+                    variant(
+                        room, "roomchat_set_permissions",
+                        "p_member_name" to name,
+                        "p_work_role" to perms.workRole,
+                        "p_can_post" to perms.canPost,
+                        "p_can_dm" to perms.canDm,
+                        "p_can_tasks" to perms.canTasks,
+                        "p_can_media" to perms.canMedia
+                    )
+                )
+            ) { code, _, raw ->
+                val limited = limitedPermissionKeys(perms)
+                afterRoomAction(
+                    room, code, raw,
+                    s(
+                        "✓ Izin $name disimpan" +
+                            (if (perms.workRole.isNotEmpty()) {
+                                " (🏷 ${perms.workRole})"
+                            } else "") +
+                            (if (limited.isEmpty()) {
+                                "; semua izin menyala."
+                            } else {
+                                "; tidak bisa " +
+                                    limited.joinToString(", ") {
+                                        permissionKeyLabel(it)
+                                    } + "."
+                            }),
+                        "✓ Permissions for $name saved" +
+                            (if (perms.workRole.isNotEmpty()) {
+                                " (🏷 ${perms.workRole})"
+                            } else "") +
+                            (if (limited.isEmpty()) {
+                                "; every permission is on."
+                            } else {
+                                "; cannot " +
+                                    limited.joinToString(", ") {
+                                        permissionKeyLabel(it)
+                                    } + "."
+                            })
+                    )
+                )
+                if (code in 200..299) {
+                    // Member cards/composer gates read the
+                    // refreshed member list; rebuild so a
+                    // switch flipped for myself applies now,
+                    // not on the next poll.
+                    render()
+                }
             }
             if (!started) endBusy()
         }
@@ -9515,10 +10617,17 @@ class MainActivity : AppCompatActivity() {
                             "✗ That file is not a Muse Deck ROOM chat export (.json/.md from the Export ROOM chat buttons). Nothing was imported."
                         )
                     } else if (parsed!!.messages.isEmpty()) {
-                        failure = s(
-                            "File ekspor itu valid tapi tidak berisi pesan. Tidak ada yang diimpor.",
-                            "That export file is valid but contains no messages. Nothing was imported."
-                        )
+                        failure = if (parsed!!.skippedDmCount > 0) {
+                            s(
+                                "File ekspor itu hanya berisi ${parsed!!.skippedDmCount} pesan DM. DM dilewati dan tidak pernah jadi pesan room, jadi tidak ada yang diimpor.",
+                                "That export file holds only ${parsed!!.skippedDmCount} DM message(s). DMs are skipped and never become room posts, so nothing was imported."
+                            )
+                        } else {
+                            s(
+                                "File ekspor itu valid tapi tidak berisi pesan. Tidak ada yang diimpor.",
+                                "That export file is valid but contains no messages. Nothing was imported."
+                            )
+                        }
                     }
                 } catch (e: Exception) {
                     failure = s(
@@ -9542,19 +10651,12 @@ class MainActivity : AppCompatActivity() {
                         )
                         return@runOnUiThread
                     }
-                    if (room.closed || room.myRole == "observer") {
+                    val importBlock = gate(
+                        room, RoomPermissionAction.POST
+                    )
+                    if (importBlock != PermissionBlock.NONE) {
                         announce(
-                            if (room.closed) {
-                                s(
-                                    "✗ Room sedang ditutup, jadi impor tidak bisa dikirim. Pemilik room bisa membukanya lagi dulu.",
-                                    "✗ The room is closed, so the import cannot be posted. The owner can reopen it first."
-                                )
-                            } else {
-                                s(
-                                    "✗ Kamu pengamat di room ini (hanya membaca), jadi tidak bisa impor. Minta pemilik mengubah peranmu jadi anggota biasa.",
-                                    "✗ You are an observer in this room (read only), so you cannot import. Ask the owner to make you a regular member."
-                                )
-                            },
+                            "✗ " + permissionReason(importBlock),
                             error = true
                         )
                         return@runOnUiThread
@@ -9579,6 +10681,12 @@ class MainActivity : AppCompatActivity() {
                             " $cutCount very long message(s) will be cut at 8000 characters on import."
                         )
                     } else ""
+                    val dmSkipNote = if (export.skippedDmCount > 0) {
+                        s(
+                            " ${export.skippedDmCount} pesan DM di file dilewati (tidak jadi pesan room).",
+                            " ${export.skippedDmCount} DM message(s) in the file are skipped (they do not become room posts)."
+                        )
+                    } else ""
                     val preview = roomImportPreview(
                         export.messages,
                         uiLang == UiLanguage.INDONESIAN
@@ -9589,8 +10697,8 @@ class MainActivity : AppCompatActivity() {
                             "Import ${export.messages.size} messages into THIS ROOM?"
                         ),
                         s(
-                            "Pesan dari ROOM \"$source\" akan dikirim ulang KE ROOM \"${room.displayTitle()}\" INI sebagai kamu (${room.myName}), dengan nama pengirim asli di teksnya. Lampiran tidak ikut (hanya namanya disebut). Mengimpor file yang sama dua kali tidak menggandakan pesan.$truncatedNote$cutNote\n\n$preview",
-                            "Messages from ROOM \"$source\" will be re-posted INTO THIS ROOM \"${room.displayTitle()}\" as you (${room.myName}), with the original sender named in the text. Attachments are not included (only named). Importing the same file twice does not duplicate messages.$truncatedNote$cutNote\n\n$preview"
+                            "Pesan dari ROOM \"$source\" akan dikirim ulang KE ROOM \"${room.displayTitle()}\" INI sebagai kamu (${room.myName}), dengan nama pengirim asli di teksnya. Lampiran tidak ikut (hanya namanya disebut). Mengimpor file yang sama dua kali tidak menggandakan pesan.$dmSkipNote$truncatedNote$cutNote\n\n$preview",
+                            "Messages from ROOM \"$source\" will be re-posted INTO THIS ROOM \"${room.displayTitle()}\" as you (${room.myName}), with the original sender named in the text. Attachments are not included (only named). Importing the same file twice does not duplicate messages.$dmSkipNote$truncatedNote$cutNote\n\n$preview"
                         ),
                         s(
                             "Ya, impor ke room ini",
@@ -9608,6 +10716,13 @@ class MainActivity : AppCompatActivity() {
          * (not your turn) — counted and reported honestly.
          */
         private fun importChat(room: SavedRoom, export: RoomExport) {
+            val importBlock = gate(room, RoomPermissionAction.POST)
+            if (importBlock != PermissionBlock.NONE) {
+                announce(
+                    "✗ " + permissionReason(importBlock), error = true
+                )
+                return
+            }
             val base = effectiveUrl(room)
             val anon = effectiveAnon(room)
             if (base.isEmpty() || anon.isEmpty() ||
@@ -9680,18 +10795,24 @@ class MainActivity : AppCompatActivity() {
                 }
                 runOnUiThread {
                     endBusy()
+                    val dmNote = if (export.skippedDmCount > 0) {
+                        s(
+                            " ${export.skippedDmCount} pesan DM dilewati.",
+                            " ${export.skippedDmCount} DM message(s) skipped."
+                        )
+                    } else ""
                     if (failed == 0) {
                         announce(
                             s(
-                                "✓ Impor selesai: $sent pesan masuk ke ROOM \"${room.displayTitle()}\".",
-                                "✓ Import done: $sent messages posted into ROOM \"${room.displayTitle()}\"."
+                                "✓ Impor selesai: $sent pesan masuk ke ROOM \"${room.displayTitle()}\".$dmNote",
+                                "✓ Import done: $sent messages posted into ROOM \"${room.displayTitle()}\".$dmNote"
                             )
                         )
                     } else {
                         announce(
                             s(
-                                "Impor selesai sebagian: $sent masuk, $failed gagal. $firstError",
-                                "Import partly done: $sent posted, $failed failed. $firstError"
+                                "Impor selesai sebagian: $sent masuk, $failed gagal.$dmNote $firstError",
+                                "Import partly done: $sent posted, $failed failed.$dmNote $firstError"
                             ),
                             error = true
                         )
@@ -9703,6 +10824,13 @@ class MainActivity : AppCompatActivity() {
 
         private fun addTask(room: SavedRoom) {
             captureDrafts()
+            val taskBlock = gate(room, RoomPermissionAction.TASKS)
+            if (taskBlock != PermissionBlock.NONE) {
+                announce(
+                    "✗ " + permissionReason(taskBlock), error = true
+                )
+                return
+            }
             val title = taskTitle.trim()
             if (title.isEmpty()) {
                 setStatus(
@@ -9747,6 +10875,13 @@ class MainActivity : AppCompatActivity() {
             taskId: Long,
             next: String
         ) {
+            val taskBlock = gate(room, RoomPermissionAction.TASKS)
+            if (taskBlock != PermissionBlock.NONE) {
+                announce(
+                    "✗ " + permissionReason(taskBlock), error = true
+                )
+                return
+            }
             if (!beginBusy()) return
             setStatus(s("Mengubah status tugas…", "Updating task status…"))
             val started = rpcRoom(
@@ -9788,6 +10923,13 @@ class MainActivity : AppCompatActivity() {
                 )
                 return
             }
+            val taskBlock = gate(room, RoomPermissionAction.TASKS)
+            if (taskBlock != PermissionBlock.NONE) {
+                announce(
+                    "✗ " + permissionReason(taskBlock), error = true
+                )
+                return
+            }
             if (blockedByOldSchema("task_edit")) return
             if (!beginBusy()) return
             setStatus(s("Menyimpan tugas…", "Saving the task…"))
@@ -9820,6 +10962,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         private fun deleteTask(room: SavedRoom, taskId: Long) {
+            val taskBlock = gate(room, RoomPermissionAction.TASKS)
+            if (taskBlock != PermissionBlock.NONE) {
+                announce(
+                    "✗ " + permissionReason(taskBlock), error = true
+                )
+                return
+            }
             if (blockedByOldSchema("task_delete")) return
             if (!beginBusy()) return
             setStatus(s("Menghapus tugas…", "Deleting the task…"))
@@ -9987,6 +11136,7 @@ class MainActivity : AppCompatActivity() {
                     rooms.remove(room)
                     openSlug = null
                     RoomNotifyRuntime.openRoomSlug = null
+                    RoomNotifyRuntime.openDmPeer = null
                     RoomNotifyEngine.removeRoomState(
                         this@MainActivity, room.slug
                     )
@@ -10024,6 +11174,7 @@ class MainActivity : AppCompatActivity() {
                     rooms.remove(room)
                     openSlug = null
                     RoomNotifyRuntime.openRoomSlug = null
+                    RoomNotifyRuntime.openDmPeer = null
                     RoomNotifyEngine.removeRoomState(
                         this@MainActivity, room.slug
                     )
@@ -10056,6 +11207,7 @@ class MainActivity : AppCompatActivity() {
             rooms.remove(room)
             openSlug = null
             RoomNotifyRuntime.openRoomSlug = null
+            RoomNotifyRuntime.openDmPeer = null
             RoomNotifyEngine.removeRoomState(
                 this@MainActivity, room.slug
             )
@@ -10267,6 +11419,7 @@ class MainActivity : AppCompatActivity() {
                     val prevRole = room.myRole
                     val prevTitle = room.title
                     val prevClosed = room.closed
+                    val prevPerms = myPermissions(room)
                     // Retain the schema verdict for click-time
                     // gating (the local shadows the field here).
                     if (newInfo != null) {
@@ -10307,7 +11460,12 @@ class MainActivity : AppCompatActivity() {
                         }
                         persistAll()
                     }
-                    if (newMembers != null) members = newMembers
+                    if (newMembers != null) {
+                        members = mergeMemberPermissions(
+                            newMembers,
+                            newInfo?.optJSONArray("members")
+                        )
+                    }
                     // Presence knows our own role even on the
                     // old schema (room_info 404s there). Derive
                     // it, or a stale stored role hides the
@@ -10365,12 +11523,13 @@ class MainActivity : AppCompatActivity() {
                         // on poll) and clear unread/alert.
                         RoomNotifyEngine.markRoomRead(
                             this@MainActivity, room.slug,
-                            lastMessageId
+                            lastMessageId, activeDmPeer
                         )
                     }
                     if (room.myRole != prevRole ||
                         room.title != prevTitle ||
-                        room.closed != prevClosed
+                        room.closed != prevClosed ||
+                        myPermissions(room) != prevPerms
                     ) {
                         // Owner-only sections / title / closed
                         // hints depend on these; rebuild the page
@@ -10408,8 +11567,8 @@ class MainActivity : AppCompatActivity() {
                             oldSchemaWarned = true
                             setStatus(
                                 s(
-                                    "⚠ Room termuat, tapi schema roomchat di Supabase kamu versi lama: fitur baru (info room, ganti judul, tutup/buka, hapus/keluar, ganti token/nama anggota, ubah/hapus tugas) belum bisa. Buka Supabase → SQL Editor, Run ulang file schema.sql roomchat terbaru.",
-                                    "⚠ The room loaded, but the roomchat schema in your Supabase is an older version: new features (room info, rename, close/reopen, delete/leave, member token/name changes, task edit/delete) will not work yet. Open Supabase → SQL Editor and re-Run the latest roomchat schema.sql file."
+                                    "⚠ Room termuat, tapi schema roomchat di Supabase kamu versi lama: fitur baru (info room, ganti judul, tutup/buka, hapus/keluar, ganti token/nama anggota, ubah/hapus tugas, DM, izin & peran kerja) belum bisa. Buka Supabase → SQL Editor, Run ulang file schema.sql roomchat terbaru.",
+                                    "⚠ The room loaded, but the roomchat schema in your Supabase is an older version: new features (room info, rename, close/reopen, delete/leave, member token/name changes, task edit/delete, DM, permissions & work role) will not work yet. Open Supabase → SQL Editor and re-Run the latest roomchat schema.sql file."
                                 ),
                                 error = true
                             )

@@ -35,6 +35,9 @@ object EventNotifications {
     /** Extra intent: buka room ini (dari notifikasi pesan room). */
     const val EXTRA_OPEN_ROOM_SLUG = "openRoomSlug"
 
+    /** Extra intent: buka channel DM peer ini di room itu. */
+    const val EXTRA_OPEN_DM_PEER = "openDmPeer"
+
     private var previewRingtone: android.media.Ringtone? = null
 
     fun notifyVpnDropped(context: Context, store: Store) {
@@ -444,6 +447,16 @@ object EventNotifications {
                     android.net.Uri.encode(slug)
             )
             putExtra(EXTRA_OPEN_ROOM_SLUG, slug)
+            // A pure-DM alert lands in that DM channel, not
+            // the room channel where the DM is invisible.
+            val dmPeers = messages
+                .filter { it.dmTo.isNotBlank() }
+                .map { it.from }.distinct()
+            if (dmPeers.size == 1 &&
+                messages.all { it.dmTo.isNotBlank() }
+            ) {
+                putExtra(EXTRA_OPEN_DM_PEER, dmPeers[0])
+            }
         }
         val notificationId = roomNotificationId(slug)
         val pending = PendingIntent.getActivity(

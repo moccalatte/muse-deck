@@ -46,6 +46,14 @@ object RoomNotifyRuntime {
     /** Slug of the room currently open on screen, if any. */
     @Volatile
     var openRoomSlug: String? = null
+
+    /**
+     * DM peer whose channel is on screen inside the open room;
+     * null = the room channel itself. Viewing one channel must
+     * never swallow unread/alerts from the other.
+     */
+    @Volatile
+    var openDmPeer: String? = null
 }
 
 object RoomNotifyEngine {
@@ -105,7 +113,7 @@ object RoomNotifyEngine {
             persisted.keys.retainAll(knownSlugs)
             // Snapshot copy: network work below must not hold
             // the state lock the UI needs.
-            persisted.mapValues { (_, state) -> state.copy() }
+            persisted.mapValues { (_, state) -> state.deepCopy() }
                 .toMutableMap()
         }
         val globalMode = parseRoomNotifyMode(store.roomNotifyModeRaw)
@@ -138,21 +146,28 @@ object RoomNotifyEngine {
                         val current = persisted.getOrPut(room.slug) {
                             RoomNotifyState()
                         }
-                        if (complete) current.initialized = true
                         if (state.cursor > current.cursor) {
                             current.cursor = state.cursor
+                        }
+                        if (complete) {
+                            current.initialized = true
+                            // History baselines silently, DM
+                            // history included: no unread, no
+                            // alert, watermarks at the cursor.
+                            current.unread = 0
+                            current.dmUnreadByPeer.clear()
+                            if (current.cursor >
+                                current.seenRoomUpTo
+                            ) {
+                                current.seenRoomUpTo =
+                                    current.cursor
+                            }
                         }
                     }
                     continue
                 }
                 val fetched = fetchNew(
                     room, base, anon, state.cursor, vpnBlocked
-                )
-                val mode = effectiveRoomNotifyMode(
-                    globalMode, state.override
-                )
-                val decision = decideRoomNotifications(
-                    state, fetched.messages, room.myName, mode
                 )
                 if (fetched.truncated) {
                     // Backlog beyond the page cap: fast-forward
@@ -163,111 +178,92 @@ object RoomNotifyEngine {
                 }
                 val viewing = RoomNotifyRuntime.activityResumed &&
                     RoomNotifyRuntime.openRoomSlug == room.slug
+                val viewingDmPeer = if (viewing) {
+                    RoomNotifyRuntime.openDmPeer
+                } else {
+                    null
+                }
                 // Merge into persisted state under the short
                 // lock, BEFORE alerting: dedupe beats a lost
                 // alert on crash, never the other way round.
-                // Fresh override/global are re-read here, so a
-                // mute tapped during the fetch still wins, and
-                // a room opened during the fetch stays read.
-                // Cursor as persisted right now: if the user
-                // opened (and closed) this room while the fetch
-                // was in flight, markRoomRead already advanced
-                // it past messages they have seen. Those must
-                // not resurrect as unread or an alert below.
-                var seenCursor = state.cursor
-                val merged = withStates(context) { persisted ->
+                // The decision is re-run against the persisted
+                // state here, so a mute tapped, a channel opened,
+                // or a channel read during the fetch all win:
+                // viewing the room channel keeps a DM in this
+                // batch unread + alerting, viewing a DM keeps
+                // room messages (and other peers' DMs) alive.
+                var notifyNow: List<RoomNotifyMessage> = emptyList()
+                var unreadAfter = state.unread
+                var totalUnreadAfter = state.unread
+                withStates(context) { persisted ->
                     val current = persisted.getOrPut(room.slug) {
                         RoomNotifyState()
                     }
-                    seenCursor = current.cursor
                     current.initialized = true
-                    val mergedCursor = maxOf(
+                    val freshMode = effectiveRoomNotifyMode(
+                        parseRoomNotifyMode(
+                            store.roomNotifyModeRaw
+                        ),
+                        current.override
+                    )
+                    val decision = decideRoomNotifications(
+                        current, fetched.messages, room.myName,
+                        freshMode,
+                        viewing = viewing,
+                        viewingDmPeer = viewingDmPeer
+                    )
+                    current.cursor = maxOf(
                         current.cursor, decision.newCursor,
                         state.cursor
                     )
-                    current.cursor = mergedCursor
-                    val unseenOthers = fetched.messages
-                        .filter {
-                            it.id > seenCursor &&
-                                !isOwnRoomMessage(
-                                    it.from, room.myName
-                                )
-                        }
-                        .distinctBy { it.id }.size
-                    if (viewing) {
-                        current.unread = 0
-                    } else if (fetched.truncated &&
-                        unseenOthers > 0
+                    if (fetched.truncated &&
+                        decision.unreadDelta > 0
                     ) {
                         current.unread = ROOM_NOTIFY_UNREAD_CAP
                     } else {
                         current.unread = addRoomUnread(
-                            current.unread, unseenOthers
+                            current.unread, decision.unreadDelta
                         )
                     }
-                    Triple(
-                        current.unread,
-                        persisted.values.sumOf { it.unread },
-                        effectiveRoomNotifyMode(
-                            parseRoomNotifyMode(
-                                store.roomNotifyModeRaw
-                            ),
-                            current.override
-                        )
-                    )
-                }
-                val (unread, totalUnread, freshMode) = merged
-                state.unread = unread
-                val notifyPool = when (freshMode) {
-                    RoomNotifyMode.ALL ->
-                        if (mode == RoomNotifyMode.ALL) {
-                            decision.notifyMessages
-                        } else {
-                            // Un-muted during the fetch: alert
-                            // on this batch's other messages.
-                            decideRoomNotifications(
-                                RoomNotifyState(
-                                    initialized = true,
-                                    // Pre-fetch cursor: every
-                                    // fetched id is above it.
-                                    cursor = 0L
-                                ),
-                                fetched.messages, room.myName,
-                                RoomNotifyMode.ALL
-                            ).notifyMessages
-                        }
-                    RoomNotifyMode.MENTIONS -> {
-                        val pool = if (
-                            mode == RoomNotifyMode.MUTED
-                        ) {
-                            // Un-muted to mentions during the
-                            // fetch: re-decide this batch.
-                            decideRoomNotifications(
-                                RoomNotifyState(
-                                    initialized = true, cursor = 0L
-                                ),
-                                fetched.messages, room.myName,
-                                RoomNotifyMode.MENTIONS
-                            ).notifyMessages
-                        } else {
-                            decision.notifyMessages
-                        }
-                        pool.filter {
-                            roomMessageMentionsMe(
-                                it.body, it.replyToFrom, room.myName
+                    for ((peer, delta) in
+                        decision.dmUnreadDeltaByPeer) {
+                        current.dmUnreadByPeer[peer] =
+                            (current.dmUnreadByPeer[peer] ?: 0) +
+                                delta
+                    }
+                    // DM unread is a subset of unread: the cap
+                    // above must never let the parts exceed it.
+                    var dmTotal = current.dmUnreadTotal()
+                    if (dmTotal > current.unread) {
+                        for (peer in
+                            current.dmUnreadByPeer.keys.toList()) {
+                            if (dmTotal <= current.unread) break
+                            val count =
+                                current.dmUnreadByPeer[peer] ?: 0
+                            val cut = minOf(
+                                count, dmTotal - current.unread
                             )
+                            if (count - cut <= 0) {
+                                current.dmUnreadByPeer.remove(peer)
+                            } else {
+                                current.dmUnreadByPeer[peer] =
+                                    count - cut
+                            }
+                            dmTotal -= cut
                         }
                     }
-                    RoomNotifyMode.MUTED -> emptyList()
+                    notifyNow = decision.notifyMessages
+                    unreadAfter = current.unread
+                    totalUnreadAfter =
+                        persisted.values.sumOf { it.unread }
                 }
-                val notifyNow = notifyPool.filter {
-                    it.id > seenCursor
-                }
-                if (viewing) {
-                    EventNotifications.cancelRoomNotification(
-                        context, room.slug
-                    )
-                } else if (notifyNow.isNotEmpty()) {
+                state.unread = unreadAfter
+                if (notifyNow.isNotEmpty()) {
+                    // Alert even while viewing this room when
+                    // the batch belongs to another channel (a
+                    // DM while the room channel is on screen,
+                    // room posts while a DM is): the decision
+                    // already excluded the viewed channel.
                     val now = System.currentTimeMillis()
                     val alert = roomNotifyAlertDue(
                         state.lastNotifyMs, now
@@ -279,7 +275,7 @@ object RoomNotifyEngine {
                         // must never reach the OS shade.
                         room.title,
                         notifyNow,
-                        unread, totalUnread, alert
+                        unreadAfter, totalUnreadAfter, alert
                     )
                     withStates(context) { persisted ->
                         val current = persisted[room.slug]
@@ -293,6 +289,13 @@ object RoomNotifyEngine {
                     }
                     if (alert) state.lastNotifyMs = now
                     alerted++
+                } else if (viewing && unreadAfter == 0) {
+                    // Looking at the room and nothing unread in
+                    // any channel: the shade alert is stale.
+                    // Unread DM/room left over keeps its alert.
+                    EventNotifications.cancelRoomNotification(
+                        context, room.slug
+                    )
                 }
             } catch (_: Exception) {
                 // One room failing (offline, token rotated, VPN
@@ -589,31 +592,55 @@ object RoomNotifyEngine {
     }
 
     /**
-     * The user is looking at this room: unread cleared, alert
-     * cancelled, cursor advanced to what they have seen.
+     * The user is looking at one channel of this room: that
+     * channel's unread clears and its seen watermark advances
+     * to what they have seen. [dmPeer] null = room channel.
+     * Unread DMs are NOT cleared by reading the room channel
+     * (and room unread survives reading a DM): only opening
+     * that DM channel clears its unread. The shade alert is
+     * cancelled only when nothing is unread in any channel.
      */
     fun markRoomRead(
         context: Context,
         slug: String,
-        upToId: Long? = null
+        upToId: Long? = null,
+        dmPeer: String? = null
     ) {
         val appContext = context.applicationContext
         var changed = false
+        var roomUnreadAfter = 0
         val totalUnread = withStates(appContext) { states ->
             val state = states.getOrPut(slug) { RoomNotifyState() }
             // The room poll calls this every few seconds:
             // already-read is a true no-op, no prefs write, no
             // notification churn.
-            if (!state.initialized || state.unread > 0 ||
-                (upToId != null && upToId > state.cursor)
-            ) {
-                changed = true
-                state.initialized = true
-                if (upToId != null && upToId > state.cursor) {
-                    state.cursor = upToId
-                }
-                state.unread = 0
-            }
+            changed = applyChannelRead(state, dmPeer, upToId)
+            roomUnreadAfter = state.unread
+            states.values.sumOf { it.unread }
+        }
+        if (!changed) return
+        if (roomUnreadAfter == 0) {
+            EventNotifications.cancelRoomNotification(
+                appContext, slug
+            )
+        }
+        EventNotifications.updateRoomGroupSummary(
+            appContext, Store(appContext), totalUnread
+        )
+    }
+
+    /**
+     * Explicit whole-room mark-as-read (room-list button):
+     * every channel, DMs included, counts as read. This is
+     * the only path that clears unread DMs without opening
+     * them, and only on the user's explicit tap.
+     */
+    fun markAllRoomRead(context: Context, slug: String) {
+        val appContext = context.applicationContext
+        var changed = false
+        val totalUnread = withStates(appContext) { states ->
+            val state = states.getOrPut(slug) { RoomNotifyState() }
+            changed = applyAllChannelsRead(state)
             states.values.sumOf { it.unread }
         }
         if (!changed) return
@@ -637,9 +664,29 @@ object RoomNotifyEngine {
                     initialized = true,
                     cursor = cursor.coerceAtLeast(0L),
                     override = existing?.override
-                        ?: RoomNotifyOverride.INHERIT
+                        ?: RoomNotifyOverride.INHERIT,
+                    seenRoomUpTo = cursor.coerceAtLeast(0L)
                 )
             }
+        }
+    }
+
+    /** Peer renamed: DM unread/seen state follows the name. */
+    fun renameDmPeerState(
+        context: Context,
+        slug: String,
+        oldName: String,
+        newName: String
+    ) {
+        withStates(context.applicationContext) { states ->
+            states[slug]?.let {
+                remapRenamedPeerInState(it, oldName, newName)
+            }
+        }
+        if (RoomNotifyRuntime.openRoomSlug == slug &&
+            RoomNotifyRuntime.openDmPeer == oldName
+        ) {
+            RoomNotifyRuntime.openDmPeer = newName
         }
     }
 

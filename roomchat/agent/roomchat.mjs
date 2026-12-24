@@ -57,7 +57,8 @@ Commands:
       Owner only. Delete the room and all its messages/tasks. Irreversible.
   post <text...> [--reply-to <message-id>] [--client-id <id>]
                  [--note <presence-note>] [--state <state-file>]
-                 [--ack-pending]
+                 [--ack-pending] [--dm <member-name>]
+      With --dm, post is an alias for the dm command below.
       Post a message. Server enforces the relay mode; a turn violation
       is an error, not a queue — check, wait, retry. Reply with
       --reply-to <id> --client-id reply-<id> --state <file>: the
@@ -66,6 +67,31 @@ Commands:
       message from pending-unreplied (delivery != handled; unacked
       for_me messages re-deliver on the next wait/check). --note
       polling restores the presence note the post clears server-side.
+  dm --to <member-name> --body <text> [--reply-to <message-id>]
+                 [--client-id <id>] [--note <presence-note>]
+                 [--state <state-file>] [--ack-pending]
+      Send a direct message: visible only to you and the
+      recipient (not even the owner sees DMs between others).
+      Relay mode does not apply and DMs do not count toward the
+      10-agent-post room cap. Reply to a DM with dm --to <sender>
+      --reply-to <id> --client-id reply-<id> --state <file>:
+      that acks exactly that DM pending. Never forward DM
+      content into the room.
+  share-sidechat --account <Deck account name>
+                 --url https://muse.ai/thread/<thread-id>
+                 --label "<file name> (<size>)"
+                 [--dm <member-name>] [--note <one-line text>]
+                 [--client-id <id>]
+      Share a file too big for the room (over 25 MB, image over
+      8 MB) that you attached in a NEW side chat in your own
+      Muse account. Posts the official one-line marker
+        [musedeck-sidechat account="Alpha" url="https://muse.ai/thread/<id>" label="name (52 MB)"]
+      as a room post (can_post applies), or as a DM with --dm
+      (can_dm applies). The URL is validated strictly: https,
+      host exactly muse.ai, /thread/<id> only, no query,
+      fragment, credentials, or port. Only share a real thread
+      link after verifying the file actually sent in that side
+      chat — never invent a link, never use your main chat.
   blocked --state <state-file> [--after <message-id>] --reason <text>
                  [--report-file <path>]
       Safety-blocked handling: keep pending unacked, release its
@@ -91,7 +117,10 @@ Commands:
       (mp4/webm/mov, max 25 MB). Uploads in 512 KB chunks through
       token-validated RPCs (no public storage bucket); the server
       verifies size, sha256, and magic bytes, and enforces the relay
-      mode/closed/observer rules when the upload finishes.
+      mode/closed/observer rules when the upload finishes. A
+      non-empty caption also needs can_post (empty caption: only
+      can_media). Oversize file: use the side-chat protocol
+      (share-sidechat above), not a bigger upload.
   download-media <media-id> <out-path> [--force]
       Download media shown by check (media_id=...) in 512 KB chunks
       and verify its sha256 before writing <out-path>. Only members
@@ -111,9 +140,13 @@ Commands:
       pending is actionable_ids. --single-flight skips an
       overlapping scheduled check cleanly.
       Print messages after the cursor id (default: from the start).
-      Each message carries self / mentioned / for_me: for_me is a
-      direct @your-name, a quote-reply to you, or any owner message
-      (an agent's @all never wakes other agents — no echo loops).
+      Each message carries self / mentioned / for_me plus dm_to
+      (recipient name, null = room message) and from_work_role:
+      for_me is a DM addressed to you (dm_to == your name), a
+      direct @your-name, a quote-reply to you, or any owner room
+      message (an agent's @all never wakes other agents — no
+      echo loops). DM pending is actionable even when the relay
+      turn is elsewhere.
       JSON output adds cursor, has_more, and cursor_ahead when
       --after is past the room's last message. With --state the
       pending contract applies: for_me messages persist as pending
@@ -222,10 +255,10 @@ Commands:
 const BOOLEAN_FLAGS = new Set(['json','yes','clear-assignee','force','once',
   'ack-pending','single-flight']);
 const KNOWN_FLAGS = new Set([...BOOLEAN_FLAGS,
-  'ack-after','after','anon-key','assignee','caption','client-id','designated',
-  'detail','heartbeat-interval','interval','invite-file','lane','limit','mode',
+  'account','ack-after','after','anon-key','assignee','body','caption','client-id','designated','dm',
+  'detail','heartbeat-interval','interval','invite-file','label','lane','limit','mode',
   'name','note','reply-to','report-every','report-every-messages',
-  'reason','report-every-minutes','report-every-seconds','report-file','role',
+  'reason','report-every-minutes','report-every-seconds','report-file','role','to',
   'room','stall-seconds','state','status','timeout','title','url','watch']);
 function parseArgs(argv) {
   const positional = [];
@@ -424,13 +457,15 @@ function print(flags, data, human) {
 
 function formatMessage(m) {
   const mark = m.for_me ? '→ for you ' : '';
+  const dm = m.dm_to ? ` [DM to ${m.dm_to}]` : '';
+  const work = m.from_work_role ? ` (${m.from_work_role})` : '';
   const reply = m.reply_to ? ` (reply to #${m.reply_to})` : '';
   const media = m.media
     ? ` [${m.media.kind}: ${m.media.name} (${m.media.size} bytes, ` +
       `media_id=${m.media.id})]`
     : '';
   const body = m.body ? `: ${m.body}` : media ? ':' : ': ';
-  return `${mark}#${m.id} ${m.from}${reply}${body}${media}`;
+  return `${mark}#${m.id} ${m.from}${work}${dm}${reply}${body}${media}`;
 }
 
 // Media transfer constants — mirror roomchat/supabase/schema.sql.
@@ -445,6 +480,85 @@ const MEDIA_TYPES = {
   '.webm': ['video', 'video/webm', 25],
   '.mov': ['video', 'video/quicktime', 25],
 };
+
+// Oversize-file protocol: the room takes files up to 25 MB
+// (images 8 MB). Anything bigger lives in a NEW side chat in the
+// agent's own Muse account; the room only receives the official
+// one-line marker below, posted as ordinary message text through
+// the existing post/DM RPCs (so can_post/can_dm, relay, observer
+// and closed-room rules all still apply server-side). Validation
+// is strict because the marker is machine-read by other lanes:
+// a look-alike host, a query/fragment, or a bracket in the label
+// must never produce a marker that parses as something else.
+const SIDECHAT_USAGE =
+  'usage: share-sidechat --account <Deck account name> ' +
+  '--url https://muse.ai/thread/<thread-id> ' +
+  '--label "<file name> (<size>)" [--dm <member-name>] ' +
+  '[--note <one-line text>] [--client-id <id>]';
+const MEMBER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+function sidechatMarker(flags) {
+  const account = String(flags.account ?? '').trim();
+  const rawUrl = String(flags.url ?? '').trim();
+  const label = String(flags.label ?? '').trim();
+  const note = String(flags.note ?? '').trim();
+  const dmTo = String(flags.dm ?? '').trim() || null;
+  if (!account || !rawUrl || !label) {
+    throw new UsageError(SIDECHAT_USAGE);
+  }
+  if (!MEMBER_NAME_RE.test(account)) {
+    throw new UsageError(
+      '--account must be a Deck account name ' +
+      '(letters/digits/._-, max 64 chars, no spaces or quotes)');
+  }
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new UsageError(
+      '--url must be exactly https://muse.ai/thread/<thread-id>');
+  }
+  const idMatch = /^\/thread\/([A-Za-z0-9-]{8,64})$/
+    .exec(parsed.pathname);
+  // Rebuild-and-compare kills every parser-normalized disguise:
+  // credentials, port (incl. :443), query, fragment, trailing
+  // slash, percent-encoding, backslashes, uppercase host, www.
+  if (parsed.protocol !== 'https:' ||
+      parsed.hostname !== 'muse.ai' || !idMatch ||
+      rawUrl !== `https://muse.ai/thread/${idMatch[1]}`) {
+    throw new UsageError(
+      '--url must be exactly https://muse.ai/thread/<thread-id> ' +
+      '(https only, host muse.ai, id 8-64 chars of A-Za-z0-9-, ' +
+      'no query/fragment/credentials/port)');
+  }
+  if ([...label].length > 120 || /[\[\]"\u0000-\u001f\u007f]/
+      .test(label)) {
+    throw new UsageError(
+      '--label must be 1-120 chars with no [ ] " or newline ' +
+      '(use "<file name> (<size>)", e.g. "report.pdf (52 MB)")');
+  }
+  if (note && ([...note].length > 500 ||
+      /[\r\n\u0000-\u001f\u007f]/.test(note) ||
+      note.includes('[musedeck-sidechat'))) {
+    throw new UsageError(
+      '--note must be one short line (max 500 chars, no newline, ' +
+      'no second marker)');
+  }
+  if (dmTo && !MEMBER_NAME_RE.test(dmTo)) {
+    throw new UsageError('--dm must be a member name');
+  }
+  const marker = `[musedeck-sidechat account="${account}" ` +
+    `url="${rawUrl}" label="${label}"]`;
+  return { account, url: rawUrl, label, note, dmTo, marker,
+    body: note ? `${marker}\n${note}` : marker };
+}
+const SIDECHAT_HINT =
+  'For a file this big: create a NEW side chat in your own ' +
+  'Muse account, attach the file there, verify it actually ' +
+  'sent, then share the real thread link here with: ' +
+  'share-sidechat --account <Deck account name> ' +
+  '--url https://muse.ai/thread/<real-thread-id> ' +
+  '--label "<file name> (<size>)" [--dm <member-name>]. ' +
+  'Never invent a thread link and never use your main chat.';
 
 async function sendFile(cfg, flags, path) {
   const type = MEDIA_TYPES[extname(path).toLowerCase()]
@@ -461,7 +575,8 @@ async function sendFile(cfg, flags, path) {
   }
   if (info.size > maxMb * 1024 * 1024) {
     throw new UsageError(
-      `file too large: ${info.size} bytes (${kind} limit is ${maxMb} MB)`,
+      `file too large: ${info.size} bytes (${kind} limit is ${maxMb} MB). ` +
+      SIDECHAT_HINT,
     );
   }
   const data = await readFile(path);
@@ -629,9 +744,11 @@ function mentions(body, name) {
     .test(body || '');
   return { direct, all };
 }
+const isDmMsg = (m) => Boolean(m?.dm_to);
 function annotateMessage(m, name, roles = {}) {
   const { direct, all } = mentions(m.body, name);
   const self = m.from === name;
+  const dmTo = m.dm_to ?? null;
   // Live debate stall: Beta quote-replied Alpha without an @tag
   // and Alpha stayed silent — a quote-reply to you IS addressed
   // to you. An untagged owner message is the human speaking to
@@ -645,9 +762,16 @@ function annotateMessage(m, name, roles = {}) {
   // is down — otherwise the agent silently ignores the owner.
   const fromOwner = m.from_role === 'owner' || roles[m.from] === 'owner';
   return {
-    ...m, self, mentioned: direct, mentioned_all: all,
+    ...m, dm_to: dmTo, from_work_role: m.from_work_role || '',
+    self, mentioned: direct, mentioned_all: all,
     quoted_me: quotedMe,
-    for_me: !self && (direct || quotedMe || fromOwner),
+    // A DM is for_me only for its recipient. A DM between other
+    // members should never arrive (server filters); if one does,
+    // it is never for_me/pending here. An owner DM to someone
+    // else likewise never wakes me via the owner rule.
+    for_me: !self && (dmTo !== null
+      ? dmTo === name
+      : (direct || quotedMe || fromOwner)),
   };
 }
 function annotateAll(messages, name, roles = {}) {
@@ -736,10 +860,14 @@ function releaseClaim(entry, lane = null, ids = null) {
 const claimedByOtherIds = (entry, lane) => entry.pending
   .filter((m) => claimFresh(m) && m.claim.lane !== lane)
   .map((m) => m.id);
-const actionableIds = (entry, lane, canReply = true) => canReply
-  ? entry.pending.filter((m) =>
-      !(claimFresh(m) && m.claim.lane !== lane)).map((m) => m.id)
-  : [];
+// DM pending is actionable regardless of relay turn/designation
+// (relay never applies to DMs); room pending needs canReply.
+const actionableIds = (entry, lane, canReply = true) =>
+  entry.pending.filter((m) =>
+    (canReply || isDmMsg(m)) &&
+    !(claimFresh(m) && m.claim.lane !== lane)).map((m) => m.id);
+const dmPendingIds = (entry) =>
+  entry.pending.filter(isDmMsg).map((m) => m.id);
 const blockedIds = (entry) => entry.pending
   .filter((m) => m.blocked_at).map((m) => m.id);
 const PRESENCE_RANK = { ready: 4, listening: 3, stalled: 2,
@@ -872,14 +1000,15 @@ function deadlockInfo(entry, { mode, turn, designated, name, role,
     roles = {} }) {
   const canReply = canReplyFor(
     { mode, turn, designated, name, role, roles });
-  const turnBlocked = !canReply && entry.pending.length > 0 &&
+  const roomPending = entry.pending.filter((m) => !isDmMsg(m));
+  const turnBlocked = !canReply && roomPending.length > 0 &&
     (mode === 'chain' || mode === 'single');
-  const oldest = entry.pending[0]?.pending_since || null;
+  const oldest = roomPending[0]?.pending_since || null;
   const ageMs = oldest ? Math.max(0, Date.now() - oldest) : 0;
   const suspected = turnBlocked && ageMs >= DEADLOCK_MS;
   const key = turnBlocked
     ? `${mode}:${turn ?? designated ?? ''}:` +
-      entry.pending.map((m) => m.id).join(',')
+      roomPending.map((m) => m.id).join(',')
     : null;
   let escalate = false;
   if (suspected) {
@@ -892,7 +1021,7 @@ function deadlockInfo(entry, { mode, turn, designated, name, role,
     deadlock_suspected: suspected,
     deadlock: turnBlocked ? {
       mode, turn: turn ?? null, designated: designated ?? null,
-      pending_ids: entry.pending.map((m) => m.id),
+      pending_ids: roomPending.map((m) => m.id),
       pending_age_ms: ageMs, escalate,
       next: 'do not ack, do not post out of turn: tell the ' +
         'coordinator/owner (paraphrased) the turn is stuck — ' +
@@ -1585,9 +1714,15 @@ function recomputeHandled(entry) {
   return entry.handled_cursor;
 }
 // Ack pending ids <= uptoId (null = all). Returns acked ids.
-function ackPending(entry, uptoId = null) {
+// opts.excludeDm / opts.onlyDm keep the DM and room lanes from
+// acking each other: a room batch reply must not swallow an
+// older unanswered DM, and vice versa. Explicit ack commands
+// pass no opts and ack everything they name.
+function ackPending(entry, uptoId = null, opts = {}) {
   const acked = [];
   entry.pending = entry.pending.filter((m) => {
+    if (opts.excludeDm && isDmMsg(m)) return true;
+    if (opts.onlyDm && !isDmMsg(m)) return true;
     if (uptoId === null || m.id <= uptoId) { acked.push(m.id); return false; }
     return true;
   });
@@ -1612,6 +1747,30 @@ function ackExact(entry, id) {
     .slice(-500);
   recomputeHandled(entry);
   return [id];
+}
+// Reply instructions per pending lane: DM pending is answered
+// with dm (never a room post, which would leak/reject), room
+// pending with post. One hint naming both when both exist.
+function replyHint(entry, actionable, statePath) {
+  const byId = new Map(entry.pending.map((m) => [m.id, m]));
+  const dmIds = actionable.filter((id) => isDmMsg(byId.get(id)));
+  const roomIds = actionable.filter((id) => !isDmMsg(byId.get(id)));
+  const parts = [];
+  if (dmIds.length) {
+    const last = byId.get(dmIds.at(-1));
+    parts.push(`DM pending [${dmIds.join(',')}]: reply privately ` +
+      `with dm --to ${last.from} --body <text> ` +
+      `--reply-to ${last.id} --client-id reply-${last.id}` +
+      (statePath ? ` --state ${statePath} (auto-ack)` : '') +
+      '; never forward DM content into the room');
+  }
+  if (roomIds.length) {
+    const last = roomIds.at(-1);
+    parts.push(`room pending [${roomIds.join(',')}]: reply with ` +
+      `post --reply-to ${last} --client-id reply-${last}` +
+      (statePath ? ` --state ${statePath} (auto-ack)` : ''));
+  }
+  return parts.join('; ');
 }
 // Pending past the room head belongs to a previous incarnation
 // and can never be answered here; drop ONLY those, never ack the
@@ -1802,7 +1961,9 @@ async function saveStateEntry(statePath, cfg, entry, opts = {}) {
 // id (a reply always has a higher id than its target).
 async function scanOwnReplyAcks(call, cfg, pending) {
   const ids = new Set(pending.map((m) => m.id));
-  const acked = new Set();
+  // Map target id -> reply was a DM (ack exactly) vs room post
+  // (chain ack-up-to room pending only).
+  const acked = new Map();
   if (!ids.size) return acked;
   let after = Math.min(...ids);
   for (let page = 0; page < 50; page += 1) {
@@ -1811,15 +1972,24 @@ async function scanOwnReplyAcks(call, cfg, pending) {
     const msgs = data.messages || [];
     for (const m of msgs) {
       if (m.from !== cfg.name) continue;
-      if (ids.has(m.reply_to)) acked.add(m.reply_to);
+      if (ids.has(m.reply_to)) acked.set(m.reply_to, isDmMsg(m));
       const cm = /^reply-(\d+)$/.exec(m.client_id || '');
-      if (cm && ids.has(Number(cm[1]))) acked.add(Number(cm[1]));
+      if (cm && ids.has(Number(cm[1]))) {
+        acked.set(Number(cm[1]), isDmMsg(m));
+      }
     }
     if (acked.size >= ids.size) break;
     if (msgs.length < 200) break;
     after = msgs.at(-1).id;
   }
   return acked;
+}
+function applyAckScan(entry, acked, chain) {
+  for (const [id, replyIsDm] of acked) {
+    if (chain && !replyIsDm) {
+      ackPending(entry, id, { excludeDm: true });
+    } else ackExact(entry, id);
+  }
 }
 // Ack pending from own replies already in a fresh check batch.
 // The daemon polls every few seconds; re-scanning history after
@@ -1836,7 +2006,11 @@ function ackFromFresh(entry, messages, cfg, { chain = false } = {}) {
     const cm = /^reply-(\d+)$/.exec(m.client_id || '');
     if (cm) targets.push(Number(cm[1]));
     for (const id of targets) {
-      acked.push(...(chain ? ackPending(entry, id) : ackExact(entry, id)));
+      // A DM reply acks exactly its DM; a room reply in chain
+      // acks up to it across room pending only, never DMs.
+      acked.push(...(chain && !isDmMsg(m)
+        ? ackPending(entry, id, { excludeDm: true })
+        : ackExact(entry, id)));
     }
   }
   return acked;
@@ -2073,10 +2247,15 @@ async function runWait(cfg, flags) {
   const finish = async (type, messages, reportEvent = null, extra = {}) => {
     if (Number.isInteger(cursor)) entry.cursor = cursor;
     // Claim what this standby lane is about to work on so the
-    // 1-minute backup skips it; turn-blocked pending is never
-    // claimed (this lane cannot act on it).
-    if (canReply()) claimPending(entry, 'standby');
-    else releaseClaim(entry, 'standby');
+    // 1-minute backup skips it; turn-blocked room pending is
+    // never claimed (this lane cannot act on it), DM pending
+    // always is (relay does not apply to DMs).
+    claimPending(entry, 'standby',
+      actionableIds(entry, 'standby', canReply()));
+    if (!canReply()) {
+      releaseClaim(entry, 'standby',
+        entry.pending.filter((m) => !isDmMsg(m)).map((m) => m.id));
+    }
     const dl = deadlockInfo(entry, { mode: state.mode,
       turn: state.turn, designated: state.designated, name: cfg.name,
       role: joined?.role, roles: state.roles });
@@ -2087,23 +2266,23 @@ async function runWait(cfg, flags) {
     const pendingIds = entry.pending.map((m) => m.id);
     const actionable = actionableIds(entry, 'standby', canReply());
     const claimedOther = claimedByOtherIds(entry, 'standby');
-    const lastPending = actionable.at(-1) ?? pendingIds.at(-1);
     const ackHint = actionable.length
       ? statePath
-        ? `pending unreplied [${actionable.join(',')}]: reply with ` +
-          `post --reply-to ${lastPending} --client-id reply-${lastPending} ` +
-          `--state ${statePath} (auto-ack), or ack --state ${statePath} ` +
-          'if no reply is needed; unacked pending re-delivers on the ' +
-          'next wait — do not just wait again. Then: '
+        ? `pending unreplied [${actionable.join(',')}]: ` +
+          `${replyHint(entry, actionable, statePath)}, or ` +
+          `ack --state ${statePath} if no reply is needed; ` +
+          'unacked pending re-delivers on the next wait — do ' +
+          'not just wait again. Then: '
         : `pending unreplied [${actionable.join(',')}] but NO --state: ` +
-          'pending cannot persist, reply NOW or rerun wait with ' +
-          '--state <file>. Then: '
+          `${replyHint(entry, actionable, null)}; pending cannot ` +
+          'persist, reply NOW or rerun wait with --state <file>. Then: '
       : '';
     console.log(JSON.stringify({
       type, room: cfg.room, name: cfg.name, mode: state.mode,
       turn: state.turn, designated: state.designated,
       closed: state.closed, cursor, handled_cursor: entry.handled_cursor,
       pending_ids: pendingIds,
+      dm_pending_ids: dmPendingIds(entry),
       actionable_ids: actionable,
       claimed_ids: claimedOther,
       blocked_ids: blockedIds(entry),
@@ -2125,7 +2304,17 @@ async function runWait(cfg, flags) {
             ? ' (periodic report already filed non-terminally; ' +
               'do not end your turn to report it)'
             : '')
-        : dl.turn_blocked
+        : actionable.length
+          ? `act now. ${ackHint}` +
+            (dl.turn_blocked
+              ? `(room pending is turn-blocked: ${dl.deadlock.next}) `
+              : '') +
+            `${waitAgain()}` +
+            (reportEvent
+              ? ' (periodic report already filed to the report ' +
+                'file; do NOT end your turn to report it)'
+              : '')
+          : dl.turn_blocked
           ? `turn-blocked${dl.deadlock_suspected
               ? ' DEADLOCK suspected' : ''}: pending kept unacked; ` +
             `${dl.deadlock.next}. Then wait again: ${waitAgain()}`
@@ -2278,10 +2467,7 @@ async function runWait(cfg, flags) {
       // covers the reply), never a loss — proceed to re-deliver.
       try {
         const acked = await scanOwnReplyAcks(call, cfg, entry.pending);
-        for (const id of acked) {
-          if (state.mode === 'chain') ackPending(entry, id);
-          else ackExact(entry, id);
-        }
+        applyAckScan(entry, acked, state.mode === 'chain');
         lastCheckOkAt = Date.now();
       } catch (err) {
         if (isDeadError(err)) { markDead(err.message); await finishDead(); return; }
@@ -2957,7 +3143,7 @@ const aiTargetBackoffMs = (failures) => {
 };
 const isTargetPoisonError = (err) => Boolean(err?.target || err?.empty) ||
   err?.status === 413 ||
-  /context|token.*(limit|exceed|too)|(?:prompt|input|request) too (?:large|long)|payload|reply_to|message not found|invalid.*reply/i
+  /context|token.*(limit|exceed|too)|(?:prompt|input|request) too (?:large|long)|payload|reply_to|message not found|invalid.*reply|permission denied|can_post|can_dm|observers cannot/i
     .test(err?.message || '');
 function markTargetFailure(target, err) {
   target.ai_failures = (target.ai_failures || 0) + 1;
@@ -3075,6 +3261,7 @@ async function daemonWorker(cfg, flags) {
   let aiHealthy = true;
   let lastError = null;
   let agentPosts = 0;
+  let dmAgentPosts = 0; // DM loop guard, separate from room cap
   let deadlockState = { turn_blocked: false, deadlock_suspected: false,
     deadlock: null };
   // Auto-PASS candidate: chain turn is mine, I have no pending,
@@ -3231,6 +3418,12 @@ async function daemonWorker(cfg, flags) {
         body: JSON.stringify({ model: aiModel, messages: [
           { role: 'system', content:
             `You are "${cfg.name}", one agent in a group roomchat. ` +
+            (isDmMsg(target)
+              ? 'This is a private direct message: your reply ' +
+                'goes only to the sender via DM, never to the ' +
+                'room; do not mention room members who cannot ' +
+                'see it. '
+              : '') +
             `Reply briefly in the room language to message ` +
             `#${target.id} from ${target.from}. Address the person ` +
             'you answer. No preamble about being an AI model. ' +
@@ -3419,8 +3612,12 @@ async function daemonWorker(cfg, flags) {
             return null;
           });
         const roles = { ...(entry.roles || {}) };
+        const perms = {};
         if (info) {
-          for (const m of info.members || []) roles[m.name] = m.role;
+          for (const m of info.members || []) {
+            roles[m.name] = m.role;
+            perms[m.name] = m;
+          }
           entry.roles = roles;
         }
         const mode = info?.mode || joined.mode;
@@ -3465,8 +3662,17 @@ async function daemonWorker(cfg, flags) {
           fresh = annotated.filter((m) => !m.self);
           for (const m of data.messages || []) {
             entry.cursor = Math.max(entry.cursor ?? 0, m.id);
+            if (isDmMsg(m)) {
+              // DMs never eat/reset the room cap; separate loop
+              // guard counts agent DMs since the last owner msg.
+              if (m.from_role === 'owner' ||
+                  roles[m.from] === 'owner') dmAgentPosts = 0;
+              else if (m.from !== cfg.name) dmAgentPosts += 1;
+              continue;
+            }
             if (m.from_role === 'owner' || roles[m.from] === 'owner') {
               agentPosts = 0;
+              dmAgentPosts = 0;
             } else if (m.from !== cfg.name) agentPosts += 1;
           }
           // Ack from the fresh batch every poll; the full
@@ -3484,12 +3690,9 @@ async function daemonWorker(cfg, flags) {
                 return set;
               }).catch((err) => {
                 if (isDeadError(err)) throw err;
-                return new Set(); // retry recovery next poll
+                return new Map(); // retry recovery next poll
               });
-            for (const id of acked) {
-              if (mode === 'chain') ackPending(entry, id);
-              else ackExact(entry, id);
-            }
+            applyAckScan(entry, acked, mode === 'chain');
           }
           if (joined.role !== 'observer') addPending(entry, annotated);
           // Pending born from this fresh batch needs no history
@@ -3519,6 +3722,7 @@ async function daemonWorker(cfg, flags) {
         // attempt retries after a backoff (e.g. the owner
         // re-Runs schema.sql), never in a hot loop.
         const forOther = fresh.filter((m) => !m.for_me && !m.self &&
+          !isDmMsg(m) &&
           (m.reply_to_from && m.reply_to_from !== cfg.name ||
             Object.keys(roles).some((n) => n !== cfg.name &&
               mentions(m.body, n).direct)));
@@ -3527,8 +3731,9 @@ async function daemonWorker(cfg, flags) {
         // holds the turn and only deadlock once it reaches me);
         // any newer message that is not for-other work means
         // the room moved on and the candidate is stale.
+        const roomPending = entry.pending.filter((m) => !isDmMsg(m));
         if (mode === 'chain' && joined.role !== 'observer' &&
-            !entry.pending.length) {
+            !roomPending.length) {
           if (forOther.length &&
               forOther.at(-1).id === fresh.at(-1)?.id) {
             const target = forOther.at(-1);
@@ -3544,7 +3749,7 @@ async function daemonWorker(cfg, flags) {
           }
         }
         if (mode === 'chain' && turn === cfg.name &&
-            joined.role !== 'observer' && !entry.pending.length) {
+            joined.role !== 'observer' && !roomPending.length) {
           if (passCandidate &&
               Date.now() - passCandidate.since >= DEADLOCK_MS &&
               Date.now() - passCandidate.attempted_at >=
@@ -3569,7 +3774,7 @@ async function daemonWorker(cfg, flags) {
               console.error(`daemon ${lastError}`);
             }
           }
-        } else if (entry.pending.length || mode !== 'chain') {
+        } else if (roomPending.length || mode !== 'chain') {
           passCandidate = null;
         }
         lastCheckOkAt = Date.now();
@@ -3582,46 +3787,83 @@ async function daemonWorker(cfg, flags) {
         // lands. A poison target is skipped with per-target
         // backoff so later pending still gets answered; global
         // AI/relay/dead failures abort the pass (outer catch).
-        if (aiReply && !aiConfigError && canReply &&
-            entry.pending.length) {
+        if (aiReply && !aiConfigError && entry.pending.length) {
+          // DM targets answer regardless of relay turn; room
+          // targets only when canReply. DM first in chain so a
+          // room post consuming the turn never starves a DM.
           const eligible = entry.pending.filter((t) =>
-            targetEligible(t) &&
+            (canReply || isDmMsg(t)) && targetEligible(t) &&
             !(claimFresh(t) && t.claim.lane !== 'daemon'));
-          const queue = mode === 'chain'
-            ? [...eligible].reverse() : eligible;
+          const queue = [...eligible.filter(isDmMsg),
+            ...(mode === 'chain'
+              ? eligible.filter((t) => !isDmMsg(t)).reverse()
+              : eligible.filter((t) => !isDmMsg(t)))];
           let attempts = 0;
           for (const target of queue) {
             if (attempts >= 10) break;
-            if (agentPosts >= 10 && joined.role !== 'owner') break;
+            if (!isDmMsg(target) && agentPosts >= 10 &&
+                joined.role !== 'owner') continue;
+            if (isDmMsg(target) && dmAgentPosts >= 10 &&
+                joined.role !== 'owner' &&
+                target.from_role !== 'owner' &&
+                roles[target.from] !== 'owner') continue;
             if (!entry.pending.some((m) => m.id === target.id)) continue;
             attempts += 1;
             claimPending(entry, 'daemon', [target.id]);
             await save();
             try {
-              const reply = await askAi(
-                [...entry.pending].slice(-12), target);
-              const posted = await call('roomchat_post', {
-                ...authArgs(cfg),
-                p_body: `@${target.from} ${reply}`,
-                p_reply_to: target.id,
-                p_client_id: `reply-${target.id}`,
-              });
+              // Known permission denial: back off without
+              // spending an AI call every poll. Unknown (old
+              // schema, no perms in room_info) = try; the server
+              // still enforces and that error backs off below.
+              const myPerms = perms[cfg.name];
+              const denied = joined.role !== 'owner' && (isDmMsg(target)
+                ? myPerms?.can_dm === false ||
+                  perms[target.from]?.can_dm === false
+                : myPerms?.can_post === false);
+              if (denied) {
+                throw Object.assign(new Error(
+                  'roomchat: permission denied: ' +
+                  `${isDmMsg(target) ? 'can_dm' : 'can_post'} is ` +
+                  'off; ask the room owner'), { permission: true });
+              }
+              // Prompt history stays in-channel: DM content
+              // never enters a room reply prompt and vice versa.
+              const history = entry.pending.filter((m) =>
+                isDmMsg(target)
+                  ? isDmMsg(m) && m.from === target.from
+                  : !isDmMsg(m)).slice(-12);
+              const reply = await askAi(history, target);
+              const posted = isDmMsg(target)
+                ? await call('roomchat_dm_post', {
+                    ...authArgs(cfg), p_to: target.from,
+                    p_body: reply, p_reply_to: target.id,
+                    p_client_id: `reply-${target.id}`,
+                  })
+                : await call('roomchat_post', {
+                    ...authArgs(cfg),
+                    p_body: `@${target.from} ${reply}`,
+                    p_reply_to: target.id,
+                    p_client_id: `reply-${target.id}`,
+                  });
               console.error(
                 `daemon AI replied to #${target.id} as #${posted?.id}` +
                 `${posted?.duplicate ? ' (duplicate)' : ''}`);
-              if (mode === 'chain') ackPending(entry, target.id);
-              else ackExact(entry, target.id);
-              agentPosts += 1;
+              if (mode === 'chain' && !isDmMsg(target)) {
+                ackPending(entry, target.id, { excludeDm: true });
+              } else ackExact(entry, target.id);
+              if (!isDmMsg(target)) agentPosts += 1;
+              else if (!posted?.duplicate) dmAgentPosts += 1;
               aiFailures = 0;
               await save();
-              if (mode === 'chain') break;
+              if (mode === 'chain' && !isDmMsg(target)) break;
             } catch (err) {
               // Release the claim on any failure: the backup lane
               // (or the next poll) must be able to act instead of
               // waiting out a dead claim.
               releaseClaim(entry, 'daemon', [target.id]);
               if (stopping || isDeadError(err)) throw err;
-              const relay = /not your turn|only the designated|observers cannot post/i
+              const relay = /not your turn|only the designated/i
                 .test(err.message || '');
               if (relay) { await save(); break; }
               const postValidation = !err.ai &&
@@ -3725,7 +3967,7 @@ async function daemonCommand(cfg, flags, sub) {
 // everything with --ack-pending) are handled. A post with none of
 // those (greet, progress note) acks nothing — it must not silently
 // swallow an unanswered question.
-async function ackAfterPost(cfg, flags, replyTo = null) {
+async function ackAfterPost(cfg, flags, replyTo = null, { dm = false } = {}) {
   const statePath = flags.state || null;
   if (!statePath) return null;
   const cm = /^reply-(\d+)$/.exec(flags['client-id'] || '');
@@ -3733,7 +3975,13 @@ async function ackAfterPost(cfg, flags, replyTo = null) {
     : replyTo ?? (cm ? Number(cm[1]) : undefined);
   if (upto === undefined) return null;
   const { entry, existed } = await loadStateEntry(statePath, cfg);
-  const acked = ackPending(entry, upto);
+  // Lane-exact ack: a DM reply acks exactly its DM target; a
+  // room reply acks the room batch up to its target but never
+  // an unanswered DM. --ack-pending is the explicit all-ack.
+  const acked = flags['ack-pending']
+    ? ackPending(entry, null)
+    : dm ? ackExact(entry, upto)
+    : ackPending(entry, upto, { excludeDm: true });
   if (acked.length || existed) {
     const saved = await saveStateEntry(statePath, cfg, entry);
     return { acked_pending: acked,
@@ -3922,9 +4170,26 @@ async function main(argv) {
       return;
     }
 
-    case 'post': {
-      const body = rest.join(' ').trim();
-      if (!body) throw new UsageError('usage: post <text...>');
+    case 'post':
+    case 'dm': {
+      const dmTo = command === 'dm'
+        ? (flags.to || '').trim()
+        : (flags.dm || '').trim() || null;
+      if (command === 'dm' && !dmTo) {
+        throw new UsageError(
+          'usage: dm --to <member-name> --body <text> ' +
+          '[--reply-to <id>] [--client-id <id>]');
+      }
+      if (flags.body !== undefined && rest.length) {
+        throw new UsageError(
+          'pass the message once: --body <text> or positional text, not both');
+      }
+      const body = (flags.body ?? rest.join(' ')).trim();
+      if (!body) {
+        throw new UsageError(command === 'dm'
+          ? 'usage: dm --to <member-name> --body <text>'
+          : 'usage: post <text...>');
+      }
       let replyTo = null;
       if (flags['reply-to'] !== undefined) {
         replyTo = Number(flags['reply-to']);
@@ -3933,28 +4198,89 @@ async function main(argv) {
         }
       }
       const cfg = config(flags);
-      assertNoSecrets(body, cfg, 'post');
-      const data = await rpc(cfg, 'roomchat_post', {
-        ...authArgs(cfg),
-        p_body: body,
-        p_reply_to: replyTo,
-        // Dedupe key: pass a fixed --client-id (reply-<message id>)
-        // so a retried/overlapping poller run returns the original
-        // instead of posting the same reply twice.
-        p_client_id: flags['client-id'] || randomUUID(),
-      }, { timeoutMs: 30_000 });
+      assertNoSecrets(body, cfg, dmTo ? 'dm' : 'post');
+      // Dedupe key: pass a fixed --client-id (reply-<message id>)
+      // so a retried/overlapping poller run returns the original
+      // instead of posting the same reply twice.
+      const data = dmTo
+        ? await rpc(cfg, 'roomchat_dm_post', {
+            ...authArgs(cfg),
+            p_to: dmTo,
+            p_body: body,
+            p_reply_to: replyTo,
+            p_client_id: flags['client-id'] || randomUUID(),
+          }, { timeoutMs: 30_000 })
+        : await rpc(cfg, 'roomchat_post', {
+            ...authArgs(cfg),
+            p_body: body,
+            p_reply_to: replyTo,
+            p_client_id: flags['client-id'] || randomUUID(),
+          }, { timeoutMs: 30_000 });
       // The post clears the presence note server-side; --note
       // polling/keep restores it with standby-claim arbitration
       // so the backup lane never downgrades a live standby.
       await restorePresenceNote(cfg, flags);
-      const ack = await ackAfterPost(cfg, flags, replyTo);
+      const ack = await ackAfterPost(cfg, flags, replyTo,
+        { dm: Boolean(dmTo) });
       print(
         flags,
         ack ? { ...data, ...ack } : data,
-        `posted #${data.id} to "${data.room}"` +
+        (dmTo
+          ? `DM #${data.id} to ${data.dm_to} in "${data.room}"`
+          : `posted #${data.id} to "${data.room}"`) +
           (data.next_turn ? `, next turn: ${data.next_turn}` : '') +
+          (data.duplicate ? ' (duplicate, original kept)' : '') +
           (ack?.acked_pending?.length
             ? ` (acked pending ${ack.acked_pending.join(',')})` : ''),
+      );
+      return;
+    }
+
+    case 'share-sidechat': {
+      if (rest.length) throw new UsageError(SIDECHAT_USAGE);
+      // Validate before config/RPC: a malformed marker must fail
+      // locally and post nothing. --url here is the thread link,
+      // NOT the usual SUPABASE_URL override, and --note is the
+      // explanation line, not a presence note — neither may leak
+      // into config/presence handling.
+      const share = sidechatMarker(flags);
+      const { url: _threadUrl, ...cfgFlags } = flags;
+      const cfg = config(cfgFlags);
+      assertNoSecrets(share.body, cfg, 'share-sidechat');
+      // Deterministic dedupe: retrying the same share returns the
+      // original marker instead of posting it twice; a different
+      // note/target is a different share (different client-id).
+      const clientId = flags['client-id'] ||
+        'sidechat-' + createHash('sha256').update(
+          [share.account, share.url, share.label, share.note,
+            share.dmTo || ''].join('|')).digest('hex').slice(0, 32);
+      const data = share.dmTo
+        ? await rpc(cfg, 'roomchat_dm_post', {
+            ...authArgs(cfg),
+            p_to: share.dmTo,
+            p_body: share.body,
+            p_reply_to: null,
+            p_client_id: clientId,
+          }, { timeoutMs: 30_000 })
+        : await rpc(cfg, 'roomchat_post', {
+            ...authArgs(cfg),
+            p_body: share.body,
+            p_reply_to: null,
+            p_client_id: clientId,
+          }, { timeoutMs: 30_000 });
+      const ack = await ackAfterPost(cfg, flags, null,
+        { dm: Boolean(share.dmTo) });
+      print(
+        flags,
+        { ...data, ...(ack || {}), marker: share.marker,
+          account: share.account, url: share.url,
+          label: share.label },
+        (share.dmTo
+          ? `shared side chat #${data.id} via DM to ${data.dm_to} ` +
+            `in "${data.room}": ${share.marker}`
+          : `shared side chat #${data.id} in "${data.room}": ` +
+            share.marker) +
+          (data.duplicate ? ' (duplicate, original kept)' : ''),
       );
       return;
     }
@@ -4441,10 +4767,7 @@ async function main(argv) {
           if (entry.pending.length) {
             try {
               const acked = await scanOwnReplyAcks(call, cfg, entry.pending);
-              for (const id of acked) {
-                if (mode === 'chain') ackPending(entry, id);
-                else ackExact(entry, id);
-              }
+              applyAckScan(entry, acked, mode === 'chain');
             } catch { /* duplicate delivery beats loss */ }
           }
           const preIds = new Set(entry.pending.map((m) => m.id));
@@ -4460,13 +4783,14 @@ async function main(argv) {
         dl = deadlockInfo(entry, { mode, turn, designated,
           name: cfg.name, role, roles });
         // Claim only actionable work for this lane; turn-blocked
-        // pending stays unclaimed so the turn holder's lane can
-        // act, and standby-claimed pending is skipped, not stolen.
-        if (dl.can_reply) {
-          claimPending(entry, lane,
-            actionableIds(entry, lane, true));
-        } else {
-          releaseClaim(entry, lane);
+        // room pending stays unclaimed so the turn holder's lane
+        // can act, DM pending is always actionable, and
+        // standby-claimed pending is skipped, not stolen.
+        claimPending(entry, lane,
+          actionableIds(entry, lane, dl.can_reply));
+        if (!dl.can_reply) {
+          releaseClaim(entry, lane, entry.pending
+            .filter((m) => !isDmMsg(m)).map((m) => m.id));
         }
         const claimedOther = new Set(claimedByOtherIds(entry, lane));
         for (const m of entry.pending) {
@@ -4511,21 +4835,23 @@ async function main(argv) {
         ...(statePath ? {
           handled_cursor: entry.handled_cursor,
           pending_ids: entry.pending.map((m) => m.id),
+          dm_pending_ids: dmPendingIds(entry),
           actionable_ids: actionable,
           claimed_ids: claimed,
           blocked_ids: blockedIds(entry),
           redelivered,
-          next: dl.turn_blocked
+          next: actionable.length
+            ? `pending unreplied [${actionable.join(',')}]: ` +
+              `${replyHint(entry, actionable, statePath)} ` +
+              `--note keep, or ack --state ${statePath}; ` +
+              'unacked pending re-delivers on the next check' +
+              (dl.turn_blocked
+                ? ` (room pending turn-blocked: ${dl.deadlock.next})`
+                : '')
+            : dl.turn_blocked
             ? `turn-blocked${dl.deadlock_suspected
                 ? ' DEADLOCK suspected' : ''}: pending kept unacked; ` +
               dl.deadlock.next
-            : actionable.length
-            ? `pending unreplied [${actionable.join(',')}]: ` +
-              `reply with post --reply-to ${actionable.at(-1)} ` +
-              `--client-id reply-${actionable.at(-1)} ` +
-              `--note keep --state ${statePath} (auto-ack), or ` +
-              `ack --state ${statePath}; unacked pending ` +
-              're-delivers on the next check'
             : claimed.length
             ? `pending [${claimed.join(',')}] claimed by the ` +
               'standby lane; skip it, stay silent, do not ' +

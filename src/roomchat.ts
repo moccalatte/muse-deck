@@ -24,6 +24,13 @@ export interface RoomStore {
 }
 export interface MemberInfo {
   name: string; role: string; online: boolean; revoked: boolean;
+  // Work role label ("Riset", "QA", …) + per-member permissions.
+  // Permissions are tri-state: null = field absent (old schema),
+  // which must default to allowed — never lock the user out of a
+  // room just because the owner has not re-Run schema.sql yet.
+  workRole: string;
+  canPost: boolean | null; canDm: boolean | null;
+  canTasks: boolean | null; canMedia: boolean | null;
   // Presence note: "listening" only while an agent's listen loop
   // is actually running. Joining once heartbeats online with an
   // empty note, so online alone must never read as "can reply".
@@ -32,6 +39,24 @@ export interface MemberInfo {
 interface RawMember {
   name: string; role?: string; online?: boolean; revoked?: boolean;
   note?: string | null; last_seen_at?: string | null;
+  work_role?: string | null;
+  can_post?: boolean | null; can_dm?: boolean | null;
+  can_tasks?: boolean | null; can_media?: boolean | null;
+}
+export type MemberPermission = "canPost" | "canDm" | "canTasks" | "canMedia";
+/** Only an explicit false locks; absent (old schema) allows. */
+export function memberCan(
+  m: Pick<MemberInfo, MemberPermission> | null | undefined,
+  key: MemberPermission,
+): boolean {
+  return !m || m[key] !== false;
+}
+export const WORK_ROLE_MAX = 40;
+/** Trimmed work role, or null when over the cap / not text. */
+export function normalizeWorkRole(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const v = raw.trim();
+  return v.length <= WORK_ROLE_MAX ? v : null;
 }
 interface RoomInfo {
   title?: string; mode?: string; closed?: boolean; role?: string;
@@ -41,9 +66,14 @@ interface RoomInfo {
 /** Normalize one member row from room_info or presence (both
  *  carry note/last_seen_at; older room_info rows may omit them). */
 export function parseMember(m: RawMember): MemberInfo {
+  const perm = (v: boolean | null | undefined): boolean | null =>
+    typeof v === "boolean" ? v : null;
   return {
     name: m.name, role: m.role || "", online: !!m.online,
     revoked: !!m.revoked,
+    workRole: typeof m.work_role === "string" ? m.work_role.trim() : "",
+    canPost: perm(m.can_post), canDm: perm(m.can_dm),
+    canTasks: perm(m.can_tasks), canMedia: perm(m.can_media),
     note: typeof m.note === "string" ? m.note : "",
     lastSeenAt: typeof m.last_seen_at === "string" && m.last_seen_at
       ? m.last_seen_at : null,
@@ -60,7 +90,12 @@ export function mergePresenceNotes(
   const byName = new Map(presence.map((p) => [p.name, parseMember(p)]));
   return members.map((m) => {
     const p = byName.get(m.name);
-    return p ? { ...m, note: p.note, lastSeenAt: p.lastSeenAt } : m;
+    if (!p) return m;
+    return { ...m, note: p.note, lastSeenAt: p.lastSeenAt,
+      workRole: m.workRole || p.workRole,
+      canPost: m.canPost ?? p.canPost, canDm: m.canDm ?? p.canDm,
+      canTasks: m.canTasks ?? p.canTasks,
+      canMedia: m.canMedia ?? p.canMedia };
   });
 }
 
@@ -323,6 +358,228 @@ interface RoomMessage {
   reply_to?: number | null;
   reply_to_from?: string | null;
   media?: RoomMedia | null;
+  /** DM recipient name, or null/absent for a room message. The
+   *  server already filters DMs to sender+recipient; the channel
+   *  filter below is the second wall, never the only one. */
+  dm_to?: string | null;
+  from_work_role?: string | null;
+}
+
+/** Which conversation the chat card shows: the room, or one DM. */
+export type RoomChannel = { kind: "room" } | { kind: "dm"; peer: string };
+
+/** A message belongs to exactly one channel. Room = no dm_to.
+ *  DM = strictly between me and the peer — a DM addressed to a
+ *  third person renders nowhere here, even if a buggy/mixed
+ *  server sent it to us anyway. */
+export function messageInChannel(
+  m: Pick<RoomMessage, "from" | "dm_to"> | null | undefined,
+  myName: string, channel: RoomChannel,
+): boolean {
+  if (!m) return false;
+  const to = typeof m.dm_to === "string" && m.dm_to ? m.dm_to : null;
+  // Room: a poison/legacy row (from: null) still renders — it
+  // must never wedge the stream. DM: strict pair only.
+  if (channel.kind === "room") return to === null;
+  if (typeof m.from !== "string") return false;
+  return (m.from === myName && to === channel.peer) ||
+    (m.from === channel.peer && to === myName);
+}
+
+/** Exact roomchat_dm_post argument shape (server contract). */
+export function dmPostArgs(
+  entry: Pick<RoomEntry, "room" | "name" | "token">,
+  peer: string, body: string, replyTo: number | null, clientId: string,
+): Record<string, unknown> {
+  return {
+    p_room: entry.room, p_name: entry.name, p_token: entry.token,
+    p_to: peer, p_body: body, p_reply_to: replyTo,
+    p_client_id: clientId,
+  };
+}
+export interface PermissionValues {
+  workRole: string; canPost: boolean; canDm: boolean;
+  canTasks: boolean; canMedia: boolean;
+}
+/** Exact roomchat_set_permissions argument shape. */
+export function permissionArgs(
+  entry: Pick<RoomEntry, "room" | "name" | "token">,
+  memberName: string, v: PermissionValues,
+): Record<string, unknown> {
+  return {
+    p_room: entry.room, p_name: entry.name, p_token: entry.token,
+    p_member_name: memberName, p_work_role: v.workRole,
+    p_can_post: v.canPost, p_can_dm: v.canDm,
+    p_can_tasks: v.canTasks, p_can_media: v.canMedia,
+  };
+}
+
+/** Sidebar-hidden flag as stored ("1"/"0"); anything else = shown. */
+export function parseSideHidden(raw: unknown): boolean {
+  return raw === "1";
+}
+/** Per-room open DM peer, keyed by entryKey. Damaged/foreign
+ *  values drop instead of opening a DM with a garbage name. */
+export function normalizeDmChannelStore(
+  raw: unknown,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (Object.keys(out).length >= 200) break;
+    if (k && k.length <= 300 && typeof v === "string" &&
+        v.trim() && v.length <= 64) out[k] = v;
+  }
+  return out;
+}
+
+/** An observer peer is read-only: the server rejects a DM to
+ *  them, so the DM button and the DM composer must say so up
+ *  front instead of letting the send 400. */
+export function dmPeerIsObserver(
+  peer: Pick<MemberInfo, "role"> | null | undefined,
+): boolean {
+  return peer?.role === "observer";
+}
+
+/** Media-only composer: can_media alone is enough to send a
+ *  file, but a caption is a post and needs can_post (the server
+ *  enforces exactly that split). So can_post=false +
+ *  can_media=true must not lock the paperclip — only the
+ *  caption field. Observer/closed/DM still lock everything. */
+export function mediaOnlyComposer(opts: {
+  closed: boolean; myRole: string; channelKind: "room" | "dm";
+  canPost: boolean; canMedia: boolean;
+}): boolean {
+  return !opts.closed && opts.myRole !== "observer" &&
+    opts.channelKind === "room" && !opts.canPost && opts.canMedia;
+}
+
+/** Rename migration for the DM-shaped local state of ONE room
+ *  entry. `selfName` is my name BEFORE the rename — checking it
+ *  after entry.name changed is how self-renames used to lose
+ *  the open DM, its drafts and its unread dot. Other rooms
+ *  (same peer name, different membership) are never touched. */
+export function applyMemberRenameToDmState(
+  state: {
+    dmStore: Record<string, string>;
+    drafts: Map<string, string>;
+    dmUnread: Map<string, Set<string>>;
+  },
+  opts: { room: string; selfName: string; oldName: string; newName: string },
+): void {
+  const { room, selfName, oldName, newName } = opts;
+  if (!oldName || oldName === newName) return;
+  const isSelf = oldName === selfName;
+  const oldKey = `${room}\n${selfName}`;
+  const newKey = `${room}\n${isSelf ? newName : selfName}`;
+  const peer = state.dmStore[oldKey];
+  if (peer !== undefined) {
+    delete state.dmStore[oldKey];
+    state.dmStore[newKey] = !isSelf && peer === oldName ? newName : peer;
+  }
+  const prefix = `${oldKey}\n`;
+  for (const [k, v] of [...state.drafts]) {
+    if (!k.startsWith(prefix)) continue;
+    let channel = k.slice(prefix.length);
+    if (!isSelf && channel === `dm:${oldName}`) channel = `dm:${newName}`;
+    const nk = `${newKey}\n${channel}`;
+    if (nk !== k) { state.drafts.delete(k); state.drafts.set(nk, v); }
+  }
+  const peers = state.dmUnread.get(oldKey);
+  if (peers) {
+    state.dmUnread.delete(oldKey);
+    state.dmUnread.set(newKey, new Set([...peers].map((p) =>
+      !isSelf && p === oldName ? newName : p)));
+  }
+}
+
+/** Cached history follows a rename, or the DM filter (strict
+ *  me<->peer pair) hides every pre-rename DM row. */
+export function remapRenamedMessages<T extends {
+  from?: unknown; dm_to?: unknown; reply_to_from?: unknown;
+}>(messages: T[], oldName: string, newName: string): T[] {
+  if (!oldName || oldName === newName) return messages;
+  const swap = (v: unknown) => (v === oldName ? newName : v);
+  return messages.map((m) => ({
+    ...m, from: swap(m.from), dm_to: swap(m.dm_to),
+    reply_to_from: swap(m.reply_to_from),
+  }));
+}
+
+// ---- side-chat link cards ---------------------------------------
+// Oversize protocol: a file over the room limit lives in a NEW
+// side chat in the agent's own account; the agent posts exactly
+//   [musedeck-sidechat account="Alpha" url="https://muse.ai/thread/<id>" label="..."]
+// and the room renders a card whose Open button hands
+// (account, url) to the shell, which opens that thread in that
+// account — never the system browser. Anything that is not
+// exactly that shape (look-alike host, query, extra attributes,
+// broken quotes) stays plain text: a card is a trust signal.
+export interface SideChatCard {
+  account: string; url: string; label: string; threadId: string;
+}
+export type SideChatSegment =
+  | { kind: "text"; text: string }
+  | ({ kind: "sidechat" } & SideChatCard);
+
+const SIDECHAT_URL_RE =
+  /^https:\/\/muse\.ai\/thread\/([A-Za-z0-9-]{8,64})$/;
+export function sideChatThreadId(url: unknown): string | null {
+  if (typeof url !== "string") return null;
+  const m = SIDECHAT_URL_RE.exec(url);
+  if (!m) return null;
+  // /thread/new and /thread/main are pages, not a side chat.
+  if (/^(new|main)$/i.test(m[1])) return null;
+  return m[1];
+}
+
+const SIDECHAT_MARKER_RE =
+  /\[musedeck-sidechat account="([^"\]\u0000-\u001f\u007f]{1,128})" url="([^"\]\u0000-\u001f\u007f]{1,300})" label="([^"\]\u0000-\u001f\u007f]{1,200})"\]/g;
+
+/** Split a body into plain-text and side-chat card segments.
+ *  Invalid markers are not consumed: they remain in the text. */
+export function parseSideChatMarkers(body: unknown): SideChatSegment[] {
+  const text = typeof body === "string" ? body : "";
+  if (!text) return [];
+  const out: SideChatSegment[] = [];
+  let start = 0;
+  for (const m of text.matchAll(SIDECHAT_MARKER_RE)) {
+    const [, account, url, label] = m;
+    const threadId = sideChatThreadId(url);
+    if (!threadId || account !== account.trim() || !account.trim() ||
+        !label.trim()) {
+      continue; // look-alike/broken marker: plain text, no button
+    }
+    const at = m.index ?? 0;
+    if (at > start) out.push({ kind: "text", text: text.slice(start, at) });
+    out.push({ kind: "sidechat", account, url, label, threadId });
+    start = at + m[0].length;
+  }
+  if (start < text.length) out.push({ kind: "text", text: text.slice(start) });
+  return out;
+}
+
+/** Shell callback: open `url` in the local account named
+ *  `accountName`. Resolves true on success, false or an error
+ *  string when the account is missing/ambiguous or opening
+ *  failed — the room then says so and offers Copy link instead
+ *  of silently falling back to the system browser. */
+export type OpenSideChatFn = (
+  accountName: string, url: string,
+) => Promise<boolean | string>;
+
+export async function openSideChatWith(
+  open: OpenSideChatFn | undefined, account: string, url: string,
+): Promise<{ ok: boolean; error: string }> {
+  if (!open) return { ok: false, error: "" };
+  try {
+    const result = await open(account, url);
+    if (result === true) return { ok: true, error: "" };
+    return { ok: false, error: typeof result === "string" ? result : "" };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
 }
 
 /** MIME that actually renders in an <img>. A PNG uploaded by an
@@ -360,6 +617,7 @@ export function nextMemberRole(role: string): "agent" | "observer" | null {
 export interface ChatExportMessage {
   id: number; from: string; body: string;
   created_at: string; reply_to: number | null;
+  dm_to: string | null;
   media: { name: string; kind: string; mime: string; size: number } | null;
 }
 
@@ -380,7 +638,8 @@ export function buildChatExport(
     // row verbatim, while two different messages that happen to
     // share a malformed id are both real history.
     const key = [id, m.from, m.created_at || "", m.body,
-      m.reply_to ?? "", normalizeMedia(m.media)?.name || ""].join("\n");
+      m.reply_to ?? "", m.dm_to ?? "",
+      normalizeMedia(m.media)?.name || ""].join("\n");
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -398,6 +657,7 @@ export function buildChatExport(
         body: typeof m.body === "string" ? m.body : "",
         created_at: typeof m.created_at === "string" ? m.created_at : "",
         reply_to: Number.isFinite(replyTo) && replyTo > 0 ? replyTo : null,
+        dm_to: typeof m.dm_to === "string" && m.dm_to ? m.dm_to : null,
         media: media ? {
           name: media.name, kind: media.kind,
           mime: media.mime, size: media.size,
@@ -442,6 +702,7 @@ export function chatExportMarkdown(
       ? `📎 ${oneLine(m.media.name)} (${[
           m.media.mime || m.media.kind, formatBytes(m.media.size),
         ].filter(Boolean).join(", ")})` : "";
+    const dmLabel = m.dm_to ? `🔒 DM → ${oneLine(m.dm_to)}` : "";
     const quoted = m.reply_to ? byId.get(m.reply_to) : undefined;
     const quoteLabel = m.reply_to
       ? `> ↩ ${quoted
@@ -450,7 +711,7 @@ export function chatExportMarkdown(
     lines.push(
       `<!-- muse-deck-msg ${commentJson({
         id: m.id, from: m.from, created_at: m.created_at,
-        reply_to: m.reply_to,
+        reply_to: m.reply_to, dm_to: m.dm_to, dmLabel,
         mediaName: m.media?.name || "",
         mediaKind: m.media?.kind || "",
         mediaMime: m.media?.mime || "",
@@ -458,6 +719,7 @@ export function chatExportMarkdown(
         mediaLabel, quoteLabel })} -->`,
       `**${oneLine(m.from)}** · ${oneLine(m.created_at)}`,
     );
+    if (dmLabel) lines.push(dmLabel);
     if (quoteLabel) lines.push(quoteLabel);
     if (mediaLabel) lines.push(mediaLabel);
     lines.push("");
@@ -478,18 +740,30 @@ export interface ChatImport {
                     mediaName: string; id: number | null;
                     replyTo: number | null; mediaKind: string;
                     mediaMime: string; mediaSize: number }>;
-  /** Messages in the file; `messages` holds at most the load cap. */
+  /** Messages in the file (DMs included); `messages` holds at
+   *  most the load cap of importable room messages. */
   total: number;
+  /** DM messages in the file, skipped on purpose: importing must
+   *  never re-post a private DM into the room. Counted so the
+   *  preview/announce can say exactly what was left out. */
+  dmSkipped: number;
   /** True when the file held more than the load cap — the preview
    *  must say so instead of presenting the cap as the file count. */
   truncated: boolean;
 }
 const CHAT_IMPORT_MAX = 10000;
 type ChatImportMessage = ChatImport["messages"][number];
-const finishImport = (room: string, all: ChatImportMessage[]): ChatImport => ({
+const finishImport = (room: string, all: ChatImportMessage[],
+  dmSkipped = 0): ChatImport => ({
   room, messages: all.slice(0, CHAT_IMPORT_MAX),
-  total: all.length, truncated: all.length > CHAT_IMPORT_MAX,
+  total: all.length + dmSkipped, dmSkipped,
+  truncated: all.length > CHAT_IMPORT_MAX,
 });
+/** dm_to in an import file: absent/null/empty = room message,
+ *  a name = DM (skip), anything else = not our export. */
+const optDmTo = (v: unknown): string | null | undefined =>
+  v === undefined || v === null || v === "" ? null
+    : typeof v === "string" && v.length <= 256 ? v : undefined;
 const optString = (v: unknown): string | null =>
   v === undefined ? "" : typeof v === "string" ? v : null;
 /** Optional positive id (message id / reply_to): absent or null
@@ -545,19 +819,23 @@ function parseChatImportJson(trimmed: string): ChatImport | null {
       !Array.isArray(root.messages)) return null;
   if (hasSecretKey(root as Record<string, unknown>)) return null;
   const messages: ChatImportMessage[] = [];
+  let dmSkipped = 0;
   for (const raw of root.messages) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
     if (hasSecretKey(raw as Record<string, unknown>)) return null;
     const m = raw as { id?: unknown; from?: unknown; body?: unknown;
-      created_at?: unknown; reply_to?: unknown; media?: unknown };
+      created_at?: unknown; reply_to?: unknown; media?: unknown;
+      dm_to?: unknown };
     const body = optString(m.body);
     const created = optString(m.created_at);
     const id = optId(m.id);
     const replyTo = optId(m.reply_to);
+    const dmTo = optDmTo(m.dm_to);
     if (typeof m.from !== "string" || !m.from.trim() ||
         m.from.length > 256 || body === null || created === null ||
         !validCreated(created) || id === undefined ||
-        replyTo === undefined) return null;
+        replyTo === undefined || dmTo === undefined) return null;
+    if (dmTo) { dmSkipped++; continue; } // never re-post a DM
     const msg = blankImport(m.from.trim(), body, created, "");
     msg.id = id; msg.replyTo = replyTo;
     if (m.media !== undefined && m.media !== null) {
@@ -578,7 +856,7 @@ function parseChatImportJson(trimmed: string): ChatImport | null {
     }
     messages.push(msg);
   }
-  return finishImport(room, messages);
+  return finishImport(room, messages, dmSkipped);
 }
 
 function parseChatImportMarkdown(lines: string[]): ChatImport | null {
@@ -619,6 +897,7 @@ function parseChatImportMarkdown(lines: string[]): ChatImport | null {
 
   if (version === 2) {
     const messages: ChatImportMessage[] = [];
+    let dmSkipped = 0;
     let idx = 0;
     while (idx < rest.length) {
       if (!rest[idx].trim()) { idx++; continue; }
@@ -627,7 +906,8 @@ function parseChatImportMarkdown(lines: string[]): ChatImport | null {
       let meta: { id?: unknown; from?: unknown; created_at?: unknown;
         reply_to?: unknown; mediaName?: unknown; mediaKind?: unknown;
         mediaMime?: unknown; mediaSize?: unknown;
-        mediaLabel?: unknown; quoteLabel?: unknown };
+        mediaLabel?: unknown; quoteLabel?: unknown;
+        dm_to?: unknown; dmLabel?: unknown };
       try { meta = JSON.parse(head[1]); } catch { return null; }
       if (!meta || typeof meta !== "object" ||
           hasSecretKey(meta as Record<string, unknown>)) return null;
@@ -637,6 +917,8 @@ function parseChatImportMarkdown(lines: string[]): ChatImport | null {
       const mediaMime = optString(meta.mediaMime);
       const mediaLabel = optString(meta.mediaLabel);
       const quoteLabel = optString(meta.quoteLabel);
+      const dmLabel = optString(meta.dmLabel);
+      const dmTo = optDmTo(meta.dm_to);
       const id = optId(meta.id);
       const replyTo = optId(meta.reply_to);
       if (typeof meta.from !== "string" || !meta.from.trim() ||
@@ -644,6 +926,7 @@ function parseChatImportMarkdown(lines: string[]): ChatImport | null {
           !validCreated(created) || mediaName === null ||
           mediaKind === null || mediaMime === null ||
           mediaLabel === null || quoteLabel === null ||
+          dmLabel === null || dmTo === undefined ||
           id === undefined || replyTo === undefined ||
           (meta.mediaSize !== undefined &&
             (typeof meta.mediaSize !== "number" ||
@@ -660,6 +943,7 @@ function parseChatImportMarkdown(lines: string[]): ChatImport | null {
       // Skip the readable header lines; the metadata above is exact.
       let pos = 0;
       if (block[pos]?.startsWith("**")) pos++;
+      if (dmLabel && block[pos] === dmLabel) pos++;
       if (quoteLabel && block[pos] === quoteLabel) pos++;
       if (mediaLabel && block[pos] === mediaLabel) pos++;
       if (block[pos] === "") pos++; // one blank separator
@@ -672,9 +956,11 @@ function parseChatImportMarkdown(lines: string[]): ChatImport | null {
       msg.mediaKind = mediaKind; msg.mediaMime = mediaMime;
       msg.mediaSize = typeof meta.mediaSize === "number"
         ? meta.mediaSize : 0;
+      if (dmTo) { dmSkipped++; continue; } // never re-post a DM
       messages.push(msg);
     }
-    return messages.length ? finishImport(room, messages) : null;
+    return messages.length || dmSkipped
+      ? finishImport(room, messages, dmSkipped) : null;
   }
 
   // V1 legacy files: "**name** · time" blocks, raw body. Inherent
@@ -1368,6 +1654,8 @@ export interface NotifyMessage {
   id: number;
   from: string;
   body: string;
+  /** DM recipient; null/absent = room message. */
+  dmTo?: string | null;
   createdAt?: string | null;
   mediaName?: string | null;
   /** Sender of the quoted message, when this is a quote-reply. */
@@ -1377,6 +1665,7 @@ export interface NotifyMessage {
 export interface NotifiedMessage extends NotifyMessage {
   mentioned: boolean;
   snippet: string;
+  dm: boolean;
 }
 
 export interface IngestContext {
@@ -1389,11 +1678,19 @@ export interface IngestContext {
   caughtUp: boolean;
   /** Import-in-progress style suppression: silent, no unread. */
   suppress?: boolean;
+  /** Channel actually on screen while viewing. A DM for another
+   *  channel must still notify/unread — the user cannot see it
+   *  from the room channel. Absent = legacy whole-room viewing. */
+  viewingChannel?: RoomChannel;
 }
 
 export interface IngestResult {
   state: RoomNotifyState;
   notify: NotifiedMessage[];
+  /** Peers whose DM counted as unread — including stale DMs
+   *  (>10 min) that earn the badge/dot but no OS notification.
+   *  Deriving the dot from `notify` alone lost exactly those. */
+  dmUnreadFrom: string[];
 }
 
 export function ingestRoomMessages(
@@ -1404,6 +1701,7 @@ export function ingestRoomMessages(
   const state: RoomNotifyState = prev
     ? { ...prev } : { cursor: 0, baselined: false, unread: 0 };
   const notify: NotifiedMessage[] = [];
+  const dmUnreadFrom: string[] = [];
   // Sort + dedupe by id: pages can repeat or arrive out of order,
   // and the cursor is the one source of "already accounted for".
   const sorted = (messages || [])
@@ -1419,12 +1717,20 @@ export function ingestRoomMessages(
     if (!state.baselined) continue; // history: silent by design
     const from = typeof m.from === "string" ? m.from : "";
     if (from === ctx.myName) continue; // never notify my own words
-    if (ctx.viewing || ctx.suppress) continue;
+    const dmTo = typeof m.dmTo === "string" && m.dmTo ? m.dmTo : null;
+    // A DM not addressed to me should never have arrived (server
+    // filters); if it does, it is not mine to notify or count.
+    if (dmTo && dmTo !== ctx.myName) continue;
+    const viewingThis = ctx.viewing && (!ctx.viewingChannel ||
+      messageInChannel({ from, dm_to: dmTo }, ctx.myName,
+        ctx.viewingChannel));
+    if (viewingThis || ctx.suppress) continue;
     // A quote-reply to my message is a mention even without an
     // @tag (Discord parity, and the Android engine already does
     // this). Exact name match: member names are case-sensitive
     // on the server, so "dre" replying to "Dre" is someone else.
-    const mentioned = mentionsMe(m.body, ctx.myName) ||
+    const mentioned = dmTo === ctx.myName ||
+      mentionsMe(m.body, ctx.myName) ||
       (typeof m.replyToFrom === "string" && m.replyToFrom !== "" &&
         m.replyToFrom === ctx.myName);
     // Badge follows the same filter as the notification: a muted or
@@ -1432,23 +1738,31 @@ export function ingestRoomMessages(
     if (ctx.mode === "mute") continue;
     if (ctx.mode === "mentions" && !mentioned) continue;
     state.unread = Math.min(MAX_UNREAD, state.unread + 1);
+    // The DM dot is recorded before the stale check: a DM found
+    // >10 min late still happened, it just must not buzz the OS.
+    if (dmTo === ctx.myName && from && !dmUnreadFrom.includes(from)) {
+      dmUnreadFrom.push(from);
+    }
     const created = m.createdAt ? Date.parse(m.createdAt) : NaN;
     const stale = Number.isFinite(created) && ctx.now - created > STALE_MS;
     if (stale) continue; // unread yes, system notification no
     notify.push({
-      ...m, from, mentioned,
+      ...m, from, mentioned, dm: dmTo === ctx.myName,
       snippet: safeNotificationSnippet(m.body, m.mediaName),
     });
   }
   if (!state.baselined && ctx.caughtUp) state.baselined = true;
-  if (ctx.viewing) state.unread = 0;
-  return { state, notify };
+  // Whole-room viewing clears unread; channel viewing must not
+  // wipe the DM unread that just accrued for the other channel.
+  if (ctx.viewing && !ctx.viewingChannel) state.unread = 0;
+  return { state, notify, dmUnreadFrom };
 }
 
 export interface PendingItem {
   from: string;
   snippet: string;
   mentioned: boolean;
+  dm?: boolean;
 }
 
 export interface PendingNotification {
@@ -1461,6 +1775,20 @@ export interface PendingNotification {
 interface PendingRoom extends PendingNotification {
   firstAt: number;
   lastAt: number;
+}
+
+/** Flush-time recheck, channel-aware: only items for the exact
+ *  channel on screen are dropped. Viewing the room channel must
+ *  not swallow a DM notification, and viewing one DM must not
+ *  swallow room messages or another peer's DM. A pending DM's
+ *  `from` is the peer (DMs here are addressed to me). */
+export function filterPendingForViewing(
+  items: PendingItem[], viewingChannel: RoomChannel | null,
+): PendingItem[] {
+  if (!viewingChannel) return items;
+  return items.filter((i) => viewingChannel.kind === "room"
+    ? !!i.dm
+    : !(i.dm && i.from === viewingChannel.peer));
 }
 
 /** Coalesces bursts per room (quiet window + max wait) and spaces
@@ -1522,9 +1850,23 @@ export class NotificationCoalescer {
     }];
   }
 
-  /** Drop a room's pending burst (room left, or opened meanwhile). */
+  /** Drop a room's pending burst (room left, or muted). */
   drop(roomKey: string): void {
     this.rooms.delete(roomKey);
+  }
+
+  /** Drop only the viewed channel's items from a pending burst:
+   *  opening the room channel must not cancel a queued DM
+   *  notification, and opening a DM must not cancel queued
+   *  room/other-DM notifications. */
+  dropChannel(roomKey: string, channel: RoomChannel): void {
+    const room = this.rooms.get(roomKey);
+    if (!room) return;
+    const kept = filterPendingForViewing(room.items, channel);
+    const dropped = room.items.length - kept.length;
+    if (!kept.length) { this.rooms.delete(roomKey); return; }
+    room.items = kept;
+    room.count = Math.max(kept.length, room.count - dropped);
   }
 }
 
@@ -1541,15 +1883,17 @@ const cleanName = (s: string) => (s || "")
  *  the safe snippet. Caps match the Rust send_notification limits. */
 export function formatRoomNotification(
   pending: PendingNotification,
-  labels: { manyTitle: string; attachment: string },
+  labels: { manyTitle: string; attachment: string; dm?: string },
 ): { title: string; body: string } {
   const last = pending.items[pending.items.length - 1];
   const snippet = last?.snippet || labels.attachment;
   const from = cleanName(last?.from || "") || "?";
   const room = cleanName(pending.roomTitle);
+  // A DM must read as a DM in the OS shade, never as room chatter.
+  const dmTag = last?.dm ? `${labels.dm || "DM"} · ` : "";
   if (pending.count <= 1) {
     return {
-      title: cap(`${from} · ${room}`, 80),
+      title: cap(`${dmTag}${from} · ${room}`, 80),
       body: cap(snippet, 200),
     };
   }
@@ -1557,7 +1901,7 @@ export function formatRoomNotification(
     title: cap(labels.manyTitle
       .replace("{count}", String(pending.count))
       .replace("{room}", room), 80),
-    body: cap(`${from}: ${snippet}`, 200),
+    body: cap(`${dmTag}${from}: ${snippet}`, 200),
   };
 }
 
@@ -1755,7 +2099,11 @@ export function hiddenRoomPollAllowed(
   return bridgeOn || notifyMode !== "mute";
 }
 
-export function initRoomchat(getAccounts: () => Array<{ id: string; name: string; sleeping: boolean; active?: boolean }>, toast: (m: string) => void) {
+export function initRoomchat(
+  getAccounts: () => Array<{ id: string; name: string; sleeping: boolean; active?: boolean }>,
+  toast: (m: string) => void,
+  onOpenSideChat?: OpenSideChatFn,
+) {
   const store = loadStore();
   let members: MemberInfo[] = [];
   // Members with an in-flight remove RPC: renderMembers must keep
@@ -1784,6 +2132,40 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
   // Quoted reply being composed (real server reply_to, never a
   // body-prefix fake). Cleared on room switch and after sending.
   let replyTo: { id: number; from: string; excerpt: string } | null = null;
+  // Sidebar (setup/members column) hidden = chat full page.
+  const LS_SIDE = "muse-deck.roomchat.sideHidden";
+  let sideHidden = parseSideHidden(localStorage.getItem(LS_SIDE));
+  // Open DM peer per room (entryKey -> peer name), persisted so a
+  // restart reopens the same conversation. Drafts are per
+  // room+channel and memory-only: a DM draft must not sit in
+  // localStorage, and a room draft must never land in a DM.
+  const LS_DM = "muse-deck.roomchat.dmChannel.v1";
+  const loadDmStore = (): Record<string, string> => {
+    try {
+      return normalizeDmChannelStore(
+        JSON.parse(localStorage.getItem(LS_DM) || "{}"));
+    } catch { return {}; }
+  };
+  const dmStore = loadDmStore();
+  const persistDmStore = () => {
+    try { localStorage.setItem(LS_DM, JSON.stringify(dmStore)); }
+    catch { /* storage full/blocked: channel stays in memory */ }
+  };
+  const drafts = new Map<string, string>();
+  // Every message fetched for the open room this session (room +
+  // my DMs), so switching channel re-renders instantly without a
+  // refetch and without losing the poll cursor.
+  let channelCache: RoomMessage[] = [];
+  // Peers with unread DMs per room: opening the room (or viewing
+  // the room channel) must not clear a DM badge the user has not
+  // actually seen yet.
+  const dmUnread = new Map<string, Set<string>>();
+  const channelOf = (entry: RoomEntry | null): RoomChannel => {
+    const peer = entry ? dmStore[entryKey(entry)] : "";
+    return peer ? { kind: "dm", peer } : { kind: "room" };
+  };
+  const draftKey = (entry: RoomEntry, ch: RoomChannel) =>
+    `${entryKey(entry)}\n${ch.kind === "dm" ? `dm:${ch.peer}` : "room"}`;
   let broadcastBusy = false;
   let lastHeartbeat = 0;
   let connState: "off" | "saved" | "ok" | "bad" = store.url && store.anon ? "saved" : "off";
@@ -1912,7 +2294,18 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
       // notification for what they are already looking at (or just
       // muted) is exactly the spam this feature must not produce.
       const entry = store.rooms.find((e) => entryKey(e) === pending.roomKey);
-      if (!entry || viewingRoom(entry)) continue;
+      if (!entry) continue;
+      // Channel-aware: looking at the room channel drops only
+      // room items (a queued DM still notifies); looking at a DM
+      // drops only that peer's DM items (room/other DMs notify).
+      if (viewingRoom(entry)) {
+        const kept = filterPendingForViewing(
+          pending.items, channelOf(entry));
+        pending.count = Math.max(
+          kept.length, pending.count - (pending.items.length - kept.length));
+        pending.items = kept;
+        if (!pending.items.length) continue;
+      }
       const mode = effectiveRoomNotifyMode(notifyStore.prefs, pending.roomKey);
       if (mode === "mute") continue;
       if (mode === "mentions") {
@@ -1923,6 +2316,7 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
       const { title, body } = formatRoomNotification(pending, {
         manyTitle: t("roomNotifyManyTitle"),
         attachment: t("roomNotifyAttachment"),
+        dm: t("roomDmNotifyLabel"),
       });
       // Rust still applies the global notifications/sound switches;
       // roomKey lets a click reopen exactly this room.
@@ -1946,7 +2340,21 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
 
   function markRoomRead(entry: RoomEntry) {
     const key = entryKey(entry);
-    coalescer.drop(key);
+    const ch = channelOf(entry);
+    // Only the channel actually on screen loses its queued
+    // notification — never the other channel's.
+    coalescer.dropChannel(key, ch);
+    const peers = dmUnread.get(key);
+    if (peers?.size) {
+      if (ch.kind === "dm") peers.delete(ch.peer);
+      membersSig = "";
+      if (peers.size) {
+        // Unseen DM(s) remain: keep the badge until that DM opens.
+        renderRoomBadge();
+        roomListSig = "";
+        return;
+      }
+    }
     const state = notifyStore.rooms[key];
     if (state && state.unread > 0) {
       state.unread = 0;
@@ -1972,24 +2380,34 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
         mediaName: normalizeMedia(m?.media)?.name || null,
         replyToFrom: typeof m?.reply_to_from === "string"
           ? m.reply_to_from : null,
+        dmTo: typeof m?.dm_to === "string" ? m.dm_to : null,
       })),
       {
         myName: entry.name,
         mode: effectiveRoomNotifyMode(notifyStore.prefs, key),
         viewing: viewingRoom(entry),
+        viewingChannel: channelOf(entry),
         now: Date.now(),
         caughtUp,
         suppress: key === suppressNotifyKey &&
           Date.now() < suppressNotifyUntil,
       });
     notifyStore.rooms[key] = result.state;
+    // dmUnreadFrom, not notify: a stale DM (>10 min) gets the
+    // peer dot/badge even though no OS notification fires.
+    for (const from of result.dmUnreadFrom) {
+      const peers = dmUnread.get(key) ?? new Set<string>();
+      peers.add(from);
+      dmUnread.set(key, peers);
+      membersSig = "";
+    }
     persistNotify();
     renderRoomBadge();
     if (result.notify.length) {
       coalescer.push(key, notifyRoomTitle(entry),
         result.notify.map((m) => ({
           from: m.from || t("roomUnknownSender"),
-          snippet: m.snippet, mentioned: m.mentioned,
+          snippet: m.snippet, mentioned: m.mentioned, dm: m.dm,
         })), Date.now());
       scheduleNotifyFlush();
     }
@@ -2072,6 +2490,16 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
   const auth = (e: RoomEntry) => ({ p_room: e.room, p_name: e.name, p_token: e.token });
   const role = () => info?.role || active()?.role || "";
   const isClosed = () => info?.closed ?? active()?.closed ?? false;
+  const myMember = (): MemberInfo | null => {
+    const entry = active();
+    return entry
+      ? members.find((m) => m.name === entry.name) ?? null : null;
+  };
+  /** My permission in the open room. Observer is read-only no
+   *  matter what the checkboxes say; absent fields (old schema /
+   *  info not loaded yet) default to allowed. */
+  const myCan = (key: MemberPermission): boolean =>
+    role() !== "observer" && memberCan(myMember(), key);
   const status = (m: string) => { $("room-status").textContent = m; };
   const saveStatus = (m: string) => { $("room-save-status").textContent = m; };
   /** Action outcomes must be visible where the user clicked: the
@@ -2095,6 +2523,99 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     if (isSchemaOutdated(e)) { schemaOutdated = true; renderAll(); }
     announce(friendly(e));
   };
+  function renderSideToggle() {
+    const btn = document.getElementById("room-side-toggle") as
+      HTMLButtonElement | null;
+    if (!btn) return;
+    $("panel-room").classList.toggle("room-side-hidden", sideHidden);
+    btn.setAttribute("aria-expanded", String(!sideHidden));
+    // data-i18n follows the state so a language switch relabels
+    // correctly even between polls.
+    btn.dataset.i18n = sideHidden ? "roomSideShow" : "roomSideHide";
+    btn.textContent = t(sideHidden ? "roomSideShow" : "roomSideHide");
+  }
+  function setSideHidden(v: boolean) {
+    sideHidden = v;
+    try { localStorage.setItem(LS_SIDE, v ? "1" : "0"); }
+    catch { /* in-memory only */ }
+    renderSideToggle();
+  }
+  document.getElementById("room-side-toggle")
+    ?.addEventListener("click", () => setSideHidden(!sideHidden));
+  // Tour steps point at side-panel targets (#room-setup, members,
+  // invite). The CSS :has(#tour:not(.hidden)) rules show the
+  // panel for the tour's duration only — deliberately no JS
+  // un-hide here, so the persisted sideHidden choice survives
+  // the tour untouched, whichever button started it.
+  renderSideToggle();
+
+  /** Switch room <-> DM channel: draft is saved per channel, the
+   *  quote target never crosses channels, messages re-render
+   *  from the session cache. */
+  function setChannel(peer: string | null) {
+    const entry = active();
+    if (!entry) return;
+    const field = $("room-input") as HTMLTextAreaElement;
+    drafts.set(draftKey(entry, channelOf(entry)), field.value);
+    if (peer) dmStore[entryKey(entry)] = peer;
+    else delete dmStore[entryKey(entry)];
+    persistDmStore();
+    replyTo = null;
+    field.value = drafts.get(draftKey(entry, channelOf(entry))) ?? "";
+    markRoomRead(entry);
+    renderChannelMessages(entry);
+    renderChannelBar();
+    renderComposer();
+    renderChatHead();
+    membersSig = "";
+    renderMembers();
+    field.focus();
+  }
+  function renderChannelBar() {
+    const bar = document.getElementById("room-channel-bar");
+    if (!bar) return;
+    const entry = active();
+    if (!entry) { bar.innerHTML = ""; return; }
+    const ch = channelOf(entry);
+    const chip = (kind: string, label: string, on: boolean) =>
+      `<button class="room-channel-chip${on ? " active" : ""}" type="button" ` +
+      `data-channel="${kind}" aria-pressed="${on}">${esc(label)}</button>`;
+    bar.innerHTML =
+      chip("room", t("roomChannelRoom"), ch.kind === "room") +
+      (ch.kind === "dm"
+        ? chip("dm", t("roomChannelDm", { name: ch.peer }), true) +
+          `<button class="room-channel-close" type="button" data-channel-close="1" ` +
+          `aria-label="${esc(t("roomDmClose", { name: ch.peer }))}" ` +
+          `title="${esc(t("roomDmClose", { name: ch.peer }))}">×</button>`
+        : "");
+  }
+  document.getElementById("room-channel-bar")
+    ?.addEventListener("click", (ev) => {
+      const el = ev.target as HTMLElement;
+      const entry = active();
+      if (!entry) return;
+      if (el.closest("[data-channel-close]")) { setChannel(null); return; }
+      const btn = el.closest<HTMLButtonElement>("[data-channel]");
+      if (!btn) return;
+      const ch = channelOf(entry);
+      if (btn.dataset.channel === "room" && ch.kind !== "room") {
+        setChannel(null);
+      } else if (btn.dataset.channel === "dm" && ch.kind === "dm") {
+        // Already there; just refocus the composer.
+        ($("room-input") as HTMLTextAreaElement).focus();
+      }
+    });
+  // Draft follows the channel being typed in, continuously, so a
+  // room switch mid-draft cannot carry text across either.
+  ($("room-input") as HTMLTextAreaElement)
+    .addEventListener("input", (ev) => {
+      const entry = active();
+      if (entry) {
+        drafts.set(draftKey(entry, channelOf(entry)),
+          (ev.target as HTMLTextAreaElement).value);
+      }
+    });
+
   const roleLabel = (r: string) =>
     t(r === "owner" ? "roomRoleOwner" : r === "agent" ? "roomRoleAgent"
       : r === "observer" ? "roomRoleObserver" : "roomRoleUnknown");
@@ -2192,10 +2713,12 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
   // ---- confirm / edit modal ------------------------------------
   let modalResolve: ((v: string | null) => void) | null = null;
   let modalOpener: HTMLElement | null = null;
+  let modalPerm = false;
   function closeModal(value: string | null) {
     $("room-modal-backdrop").classList.add("hidden");
     const resolve = modalResolve;
     modalResolve = null;
+    modalPerm = false;
     modalOpener?.focus();
     modalOpener = null;
     resolve?.(value);
@@ -2210,6 +2733,9 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     // cancelled; overwriting modalResolve left its handler awaiting
     // forever, which read as a dead button.
     if (modalResolve) closeModal(null);
+    modalPerm = false;
+    document.getElementById("room-modal-perm")
+      ?.classList.add("hidden");
     // The backdrop lives inside #app in index.html, and main.ts
     // makes #app inert while any other overlay (tour, inbox,
     // sheet, lock, picker) is open — an inert room modal is
@@ -2242,10 +2768,74 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     if (opts.inputLabel) input("room-modal-input").select();
     return promise;
   }
-  $("room-modal-cancel").addEventListener("click", () => closeModal(null));
-  $("room-modal-confirm").addEventListener("click", () =>
+  /** Role & permissions dialog in the same modal shell. Resolves
+   *  the chosen values, or null when cancelled. Presets are
+   *  suggestions in a datalist; free text up to 40 chars wins. */
+  function askPermissions(member: MemberInfo):
+    Promise<PermissionValues | null> {
+    if (modalResolve) closeModal(null);
+    const backdrop = $("room-modal-backdrop");
+    if (backdrop.parentElement !== document.body) {
+      document.body.appendChild(backdrop);
+    }
+    modalOpener = document.activeElement as HTMLElement;
+    modalPerm = true;
+    $("room-modal-title").textContent =
+      t("roomPermTitle", { name: member.name });
+    $("room-modal-body").textContent = "";
+    $("room-modal-input-wrap").classList.add("hidden");
+    document.getElementById("room-modal-perm")
+      ?.classList.remove("hidden");
+    const presets = getUiLanguage() === "id"
+      ? ["Riset", "Review", "Builder", "Penulis", "QA"]
+      : ["Research", "Review", "Builder", "Writer", "QA"];
+    const list = document.getElementById("room-perm-work-role-list");
+    if (list) {
+      list.innerHTML = presets
+        .map((v) => `<option value="${esc(v)}"></option>`).join("");
+    }
+    input("room-perm-work-role").value = member.workRole;
+    input("room-perm-can-post").checked = memberCan(member, "canPost");
+    input("room-perm-can-dm").checked = memberCan(member, "canDm");
+    input("room-perm-can-tasks").checked = memberCan(member, "canTasks");
+    input("room-perm-can-media").checked = memberCan(member, "canMedia");
+    const confirm = $("room-modal-confirm") as HTMLButtonElement;
+    confirm.textContent = t("roomSave");
+    confirm.className = "btn btn-primary";
+    const promise = new Promise<string | null>((resolve) => {
+      modalResolve = resolve;
+    });
+    backdrop.classList.remove("hidden");
+    input("room-perm-work-role").focus();
+    input("room-perm-work-role").select();
+    return promise.then((v) =>
+      v === null ? null : JSON.parse(v) as PermissionValues);
+  }
+  function confirmModal() {
+    if (modalPerm) {
+      const workRole = normalizeWorkRole(
+        input("room-perm-work-role").value);
+      if (workRole === null) {
+        // Keep the dialog open: closing then complaining would
+        // throw away every checkbox the owner just set.
+        announce(t("roomPermWorkRoleTooLong"));
+        input("room-perm-work-role").focus();
+        return;
+      }
+      closeModal(JSON.stringify({
+        workRole,
+        canPost: input("room-perm-can-post").checked,
+        canDm: input("room-perm-can-dm").checked,
+        canTasks: input("room-perm-can-tasks").checked,
+        canMedia: input("room-perm-can-media").checked,
+      } satisfies PermissionValues));
+      return;
+    }
     closeModal($("room-modal-input-wrap").classList.contains("hidden")
-      ? "" : input("room-modal-input").value));
+      ? "" : input("room-modal-input").value);
+  }
+  $("room-modal-cancel").addEventListener("click", () => closeModal(null));
+  $("room-modal-confirm").addEventListener("click", confirmModal);
   $("room-modal-backdrop").addEventListener("click", (e) => {
     if (e.target === $("room-modal-backdrop")) closeModal(null);
   });
@@ -2255,6 +2845,11 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     if (e.key === "Enter" && document.activeElement === input("room-modal-input")) {
       e.preventDefault();
       closeModal(input("room-modal-input").value);
+    }
+    if (e.key === "Enter" && modalPerm &&
+        document.activeElement === input("room-perm-work-role")) {
+      e.preventDefault();
+      confirmModal();
     }
   });
 
@@ -2470,10 +3065,52 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     renderComposer();
   }
 
+  /** Why the composer is locked, in plain words, per channel:
+   *  can_post locks the room, can_dm (mine or the peer's) locks
+   *  the DM, observer/closed lock everything. "" = can send. */
+  function composerBlockNote(): string {
+    const entry = active();
+    if (!entry) return "";
+    const ch = channelOf(entry);
+    if (isClosed()) return t("roomClosedNote");
+    if (role() === "observer") return t("roomObserverNote");
+    if (ch.kind === "dm") {
+      const peer = members.find((m) => m.name === ch.peer);
+      if (!peer || peer.revoked) {
+        return t("roomDmPeerRevoked", { name: ch.peer });
+      }
+      if (dmPeerIsObserver(peer)) {
+        return t("roomDmPeerObserver", { name: ch.peer });
+      }
+      if (!myCan("canDm")) return t("roomDmMineNoDm");
+      if (!memberCan(peer, "canDm")) {
+        return t("roomDmPeerNoDm", { name: ch.peer });
+      }
+      return "";
+    }
+    return myCan("canPost") ? "" : t("roomNoPostNote");
+  }
   function renderComposer() {
     const entry = active();
     const observer = role() === "observer";
-    const blocked = !entry || isClosed() || observer;
+    const ch = channelOf(entry);
+    const dm = ch.kind === "dm";
+    const blockNote = composerBlockNote();
+    const blocked = !entry || !!blockNote;
+    // can_media without can_post: files still send, only the
+    // caption (a post) is locked — never block the paperclip
+    // for a missing caption permission.
+    const mediaOnly = !!entry && mediaOnlyComposer({
+      closed: isClosed(), myRole: role(), channelKind: ch.kind,
+      canPost: myCan("canPost"), canMedia: myCan("canMedia"),
+    });
+    const captionNote = mediaOnly ? t("roomMediaCaptionNoPost") : "";
+    // Attachments: room-only, and only with can_media. The note
+    // shows even while text still works, so a greyed paperclip
+    // never reads as a dead button.
+    const attachNote = !entry || isClosed() || observer ? ""
+      : dm ? t("roomDmAttachBlocked")
+      : !myCan("canMedia") ? t("roomNoMediaNote") : "";
     const chip = $("room-quote-chip");
     chip.classList.toggle("hidden", !replyTo);
     if (replyTo) {
@@ -2481,19 +3118,43 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
         { name: replyTo.from, excerpt: replyTo.excerpt });
     }
     document.querySelectorAll<HTMLButtonElement>("[data-scenario]")
-      .forEach((b) => { b.disabled = blocked; });
-    ($("room-input") as HTMLTextAreaElement).disabled = blocked;
-    ($("room-send") as HTMLButtonElement).disabled = blocked || mediaUploading;
-    ($("room-attach") as HTMLButtonElement).disabled = blocked || mediaUploading;
+      .forEach((b) => { b.disabled = blocked || dm; });
+    const field = $("room-input") as HTMLTextAreaElement;
+    field.disabled = blocked;
+    field.title = captionNote;
+    field.placeholder = dm
+      ? t("roomDmPlaceholder", { name: ch.peer })
+      : t("roomInputPlaceholder");
+    const send = $("room-send") as HTMLButtonElement;
+    // Media-only: Send wakes up once a file is attached (there
+    // is no text to send without can_post).
+    send.disabled = mediaUploading || !entry ||
+      (blocked && !(mediaOnly && attachments.length > 0));
+    send.textContent = dm
+      ? t("roomDmSend", { name: ch.peer }) : t("roomSend");
+    const attach = $("room-attach") as HTMLButtonElement;
+    attach.disabled = !entry || mediaUploading || dm ||
+      isClosed() || observer || !myCan("canMedia");
+    attach.title = attachNote;
     ($("room-attach-remove") as HTMLButtonElement).disabled = mediaUploading || !attachments.length;
     const note = $("room-composer-note");
-    note.classList.toggle("hidden", !blocked || !entry);
-    if (entry && isClosed()) note.textContent = t("roomClosedNote");
-    else if (entry && observer) note.textContent = t("roomObserverNote");
-    const taskBlocked = !entry || isClosed() || observer;
+    const shown = captionNote || blockNote || attachNote;
+    note.classList.toggle("hidden", !shown);
+    note.textContent = shown;
+    const taskBlocked = !entry || isClosed() || !myCan("canTasks");
     input("room-task-input").disabled = taskBlocked;
     select("room-task-assignee").disabled = taskBlocked;
     ($("room-task-add") as HTMLButtonElement).disabled = taskBlocked;
+    const taskNote = document.getElementById("room-task-note");
+    if (taskNote) {
+      const taskShown = entry && !isClosed() && observer
+        ? t("roomObserverNote")
+        : entry && !isClosed() && !myCan("canTasks")
+          ? t("roomNoTasksNote") : "";
+      taskNote.classList.toggle("hidden", !taskShown);
+      taskNote.textContent = taskShown;
+    }
+    renderChannelBar();
   }
 
   function renderMembers() {
@@ -2502,6 +3163,8 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     // "last seen" keeps ticking while the room is polled.
     const advOpen = (document.getElementById("room-advanced") as HTMLDetailsElement | null)?.open ?? false;
     const sig = JSON.stringify([members, entry ? entry.name : "", role(),
+      channelOf(entry), getUiLanguage(),
+      entry ? [...(dmUnread.get(entryKey(entry)) ?? [])].sort() : [],
       entry ? Object.keys(entry.links).sort() : [], advOpen,
       entry ? seatedAccounts(entry).map((a) => [a.id, a.sleeping]) : [],
       [...memberRemoving].sort(),
@@ -2542,6 +3205,28 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
       const actions: string[] = [];
       const removing = memberRemoving.has(m.name);
       const dis = removing ? " disabled" : "";
+      // DM is for everyone (not just the owner): anyone may open
+      // a private channel with a live member other than themself.
+      // Permission limits surface in the DM composer, not by
+      // hiding the door — except an observer peer: the server
+      // rejects DMs to observers, so the button itself is gated
+      // with the reason, not a send that 400s.
+      if (!m.revoked && m.name !== entry.name) {
+        const ch = channelOf(entry);
+        const on = ch.kind === "dm" && ch.peer === m.name;
+        const unreadDm = dmUnread.get(entryKey(entry))?.has(m.name);
+        const peerObserver = dmPeerIsObserver(m);
+        const dmDis = dis || (peerObserver ? " disabled" : "");
+        const dmTitle = peerObserver
+          ? ` title="${esc(t("roomDmPeerObserver", { name: m.name }))}"` : "";
+        actions.push(`<button class="mini-btn" type="button" data-member-action="dm" data-member="${esc(m.name)}" aria-pressed="${on}"${dmDis}${dmTitle}>${esc(t("roomDmBtn"))}${unreadDm ? " •" : ""}</button>`);
+      }
+      // Role & permissions: strictly the owner, never on the
+      // owner's own row, never on a revoked member.
+      if (!m.revoked && role() === "owner" &&
+          m.role !== "owner" && m.name !== entry.name) {
+        actions.push(`<button class="mini-btn" type="button" data-member-action="permissions" data-member="${esc(m.name)}"${dis}>${esc(t("roomPermBtn"))}</button>`);
+      }
       if (!m.revoked && (ownerControls || m.name === entry.name)) {
         actions.push(`<button class="mini-btn" type="button" data-member-action="rename" data-member="${esc(m.name)}"${dis}>${esc(t("roomRenameMember"))}</button>`);
       }
@@ -2560,11 +3245,19 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
           actions.push(`<button class="mini-btn danger" type="button" data-member-action="remove" data-member="${esc(m.name)}"${dis}>${esc(t(removing ? "roomWorking" : "roomRemoveMember"))}</button>`);
         }
       }
+      const limited = m.revoked || m.role === "observer" ? [] : [
+        memberCan(m, "canPost") ? "" : t("roomPermNoPost"),
+        memberCan(m, "canDm") ? "" : t("roomPermNoDm"),
+        memberCan(m, "canTasks") ? "" : t("roomPermNoTasks"),
+        memberCan(m, "canMedia") ? "" : t("roomPermNoMedia"),
+      ].filter(Boolean);
       return `<div class="room-member-row${m.revoked ? " revoked" : ""}">` +
         `<span class="room-member-main"><span aria-hidden="true">${memberPresenceMark(presenceOf(m))}</span> ` +
         `<strong>${esc(m.name)}</strong>${m.name === entry.name ? ` <span class="room-badge">${esc(t("roomYouBadge"))}</span>` : ""}` +
+        `${m.workRole ? ` <span class="room-work-role">${esc(m.workRole)}</span>` : ""}` +
         `<span class="room-member-meta">${esc(label)}` +
-        `${advOpen && !hasLink && !m.revoked ? ` · ${esc(t("roomNoLinkStored"))}` : ""}</span></span>` +
+        `${advOpen && !hasLink && !m.revoked ? ` · ${esc(t("roomNoLinkStored"))}` : ""}</span>` +
+        `${limited.length ? `<span class="room-member-meta room-perm-summary">${esc(limited.join(" · "))}</span>` : ""}</span>` +
         (actions.length ? `<span class="room-member-actions">${actions.join("")}</span>` : "") +
         `</div>`;
     }).join("");
@@ -2572,7 +3265,7 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
 
   function renderTasks() {
     const entry = active();
-    const blocked = !entry || isClosed() || role() === "observer";
+    const blocked = !entry || isClosed() || !myCan("canTasks");
     const sig = JSON.stringify([tasks, blocked]);
     if (sig === tasksSig) return;
     tasksSig = sig;
@@ -2595,11 +3288,15 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
 
   function renderChatHead() {
     const entry = active();
+    const ch = channelOf(entry);
     $("room-chat-title-text").textContent = entry
-      ? `${t("roomStepChat")} — ${displayTitle(entry)}` : t("roomStepChat");
+      ? `${t("roomStepChat")} — ${displayTitle(entry)}` +
+        (ch.kind === "dm" ? ` · ${t("roomChannelDm", { name: ch.peer })}` : "")
+      : t("roomStepChat");
   }
 
   function renderAll() {
+    renderSideToggle();
     renderConn();
     renderNotifyControls();
     renderRoomList();
@@ -2612,6 +3309,7 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
 
   function resetRoomView() {
     replyTo = null;
+    channelCache = [];
     closeMediaPopup();
     renderedIds.clear();
     unseenCount = 0;
@@ -2625,9 +3323,15 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     const adv = document.getElementById("room-advanced") as HTMLDetailsElement | null;
     if (adv) adv.open = false;
     const entry = active();
+    const ch = channelOf(entry);
     $("room-messages").innerHTML =
-      `<p class="note room-empty">${esc(t(entry ? "roomEmptyChat" : "roomChatNoRoom"))}</p>`;
+      `<p class="note room-empty">${esc(t(!entry ? "roomChatNoRoom"
+        : ch.kind === "dm" ? "roomDmEmpty" : "roomEmptyChat",
+        ch.kind === "dm" ? { name: ch.peer } : undefined))}</p>`;
     $("room-members").textContent = "";
+    ($("room-input") as HTMLTextAreaElement).value = entry
+      ? drafts.get(draftKey(entry, ch)) ?? "" : "";
+    renderChannelBar();
   }
 
   // ---- Supabase setup (Save + test, unchanged contract) ----------
@@ -2828,6 +3532,11 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     localStorage.setItem(LS_BRIDGE, JSON.stringify(allBridge));
     const wasActive = store.active === entryKey(entry);
     coalescer.drop(entryKey(entry));
+    delete dmStore[entryKey(entry)];
+    persistDmStore();
+    for (const k of [...drafts.keys()]) {
+      if (k.startsWith(`${entryKey(entry)}\n`)) drafts.delete(k);
+    }
     store.rooms = store.rooms.filter((e) => entryKey(e) !== entryKey(entry));
     pruneRoomNotifyStore(notifyStore, store.rooms.map(entryKey));
     persistNotify();
@@ -3013,11 +3722,39 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     if (!btn || !entry) return;
     const name = btn.dataset.member ?? "";
     const action = btn.dataset.memberAction;
-    // Copy + invite-file download are local and work on any
-    // schema; rotate/rename/remove/set-role are new RPCs.
+    // Copy + invite-file download + opening a DM channel are
+    // local and work on any schema; rotate/rename/remove/
+    // set-role/set-permissions are new RPCs, gated at click time.
     if (action !== "copy" && action !== "invite-txt" &&
-        action !== "invite-env" && schemaGate()) return;
+        action !== "invite-env" && action !== "dm" &&
+        schemaGate()) return;
     try {
+      if (action === "dm") {
+        // Button is disabled for observer peers; guard anyway so
+        // a stale row can never open a DM the server will reject.
+        if (dmPeerIsObserver(members.find((m) => m.name === name))) {
+          announce(t("roomDmPeerObserver", { name }));
+          return;
+        }
+        setChannel(name);
+        status(t("roomChannelDm", { name }));
+      } else if (action === "permissions") {
+        const member = members.find((m) => m.name === name);
+        if (!member) return;
+        const values = await askPermissions(member);
+        if (!values || active() !== entry) return;
+        await rpc(store, "roomchat_set_permissions",
+          permissionArgs(entry, name, values));
+        members = members.map((m) => m.name === name
+          ? { ...m, workRole: values.workRole,
+              canPost: values.canPost, canDm: values.canDm,
+              canTasks: values.canTasks, canMedia: values.canMedia }
+          : m);
+        membersSig = "";
+        renderAll();
+        announce(t("roomPermSaved", { name }));
+        void poll(true);
+      } else
       if (action === "invite-txt" || action === "invite-env") {
         const link = entry.links[name];
         if (!link) { status(t("roomNoLinkStored")); return; }
@@ -3088,6 +3825,14 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
           status(t("roomNameTaken", { name: newName }));
           return;
         }
+        // Capture the OLD identity before entry.name changes:
+        // every `name === entry.name` check after the assignment
+        // is false, which is how self-rename used to strand the
+        // active room, the open DM, drafts and the unread dot
+        // under the old key.
+        const selfName = entry.name;
+        const isSelf = name === selfName;
+        const oldKey = entryKey(entry);
         await rpc(store, "roomchat_rename_member",
           { ...auth(entry), p_member_name: name, p_new_name: newName });
         if (entry.links[name]) {
@@ -3097,28 +3842,45 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
         const bcfg = bridgeCfg(entry);
         const renamed = Object.fromEntries(Object.entries(bcfg.memberNames)
           .map(([id, n]) => [id, n === name ? newName : n]));
-        if (name === entry.name) {
+        // DM channel + drafts + unread dot follow the rename
+        // (self or peer), or the open DM points at a member who
+        // no longer exists and the badge/dot vanish.
+        applyMemberRenameToDmState(
+          { dmStore, drafts, dmUnread },
+          { room: entry.room, selfName, oldName: name, newName });
+        persistDmStore();
+        // Cached history follows too: the strict me<->peer DM
+        // filter would otherwise hide every pre-rename DM row
+        // on the next channel switch.
+        channelCache = remapRenamedMessages(channelCache, name, newName);
+        const recent = recentByRoom.get(oldKey);
+        if (recent) {
+          recentByRoom.delete(oldKey);
+          recentByRoom.set(
+            `${entry.room}\n${isSelf ? newName : selfName}`,
+            remapRenamedMessages(recent, name, newName));
+        }
+        if (replyTo?.from === name) replyTo = { ...replyTo, from: newName };
+        if (info?.turn === name) info.turn = newName;
+        if (info?.designated === name) info.designated = newName;
+        if (isSelf) {
           // Migrate the bridge config to the new entry key, or
           // seated accounts/cursor vanish after self-rename. The
           // notify cursor/unread/mute migrate the same way, or the
           // room would re-baseline (and lose its mute) on rename.
           const allBridge = loadBridge();
-          const oldKey = entryKey(entry);
           delete allBridge[oldKey];
           entry.name = newName;
           allBridge[entryKey(entry)] = { ...bcfg, memberNames: renamed };
           localStorage.setItem(LS_BRIDGE, JSON.stringify(allBridge));
           migrateRoomNotifyKey(notifyStore, oldKey, entryKey(entry));
           persistNotify();
+          if (store.active === oldKey) store.active = entryKey(entry);
+          store.lastName = newName;
         } else {
           saveBridge(entry, { ...bcfg, memberNames: renamed });
         }
         bridgeSig = "";
-        if (name === entry.name) {
-          entry.name = newName;
-          store.active = entryKey(entry);
-          store.lastName = newName;
-        }
         members = members.map((m) => (m.name === name ? { ...m, name: newName } : m));
         persist();
         membersSig = ""; roomListSig = "";
@@ -3169,6 +3931,7 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
   async function addTask() {
     const entry = active();
     if (!entry) { status(t("roomNeedRoom")); return; }
+    if (!myCan("canTasks")) { announce(t("roomNoTasksNote")); return; }
     const title = input("room-task-input").value.trim();
     if (!title) { status(t("roomTaskTitleRequired")); input("room-task-input").focus(); return; }
     busy("room-task-add", true, t("roomWorking"));
@@ -3775,8 +4538,103 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     return pill;
   }
 
+  /** Re-render the open channel from the session cache (channel
+   *  switch, DM open/close). The poll cursor does not move. */
+  function renderChannelMessages(entry: RoomEntry) {
+    const box = $("room-messages");
+    box.innerHTML = "";
+    renderedIds.clear();
+    unseenCount = 0;
+    document.getElementById("room-new-msg")?.classList.add("hidden");
+    const ch = channelOf(entry);
+    const visible = channelCache.filter((m) =>
+      messageInChannel(m, entry.name, ch));
+    if (!visible.length) {
+      box.innerHTML = `<p class="note room-empty">${esc(t(
+        ch.kind === "dm" ? "roomDmEmpty" : "roomEmptyChat",
+        ch.kind === "dm" ? { name: ch.peer } : undefined))}</p>`;
+      return;
+    }
+    appendMessages(entry, visible.slice(-300));
+    box.scrollTop = box.scrollHeight;
+  }
+
+  /** Side-chat card for an oversize file: label + account +
+   *  Open/Copy. Built with textContent/dataset only — label and
+   *  account are sender-controlled and must never become HTML.
+   *  Open goes through the shell callback (that account, that
+   *  thread); absent/failed callback = honest toast + Copy
+   *  offer, never a silent system-browser open. */
+  function sideChatCardEl(card: SideChatCard): HTMLElement {
+    const box = document.createElement("div");
+    box.className = "room-sidechat-card";
+    const label = document.createElement("div");
+    label.className = "room-sidechat-label";
+    label.textContent = card.label;
+    const account = document.createElement("div");
+    account.className = "room-sidechat-account";
+    account.textContent = t("roomSideChatAccount", { name: card.account });
+    const actions = document.createElement("div");
+    actions.className = "room-sidechat-actions";
+    const open = document.createElement("button");
+    open.className = "mini-btn";
+    open.type = "button";
+    open.dataset.sidechatOpen = "1";
+    open.dataset.account = card.account;
+    open.dataset.url = card.url;
+    open.textContent = t("roomSideChatOpen");
+    open.addEventListener("click", () => {
+      if (open.disabled) return;
+      open.disabled = true;
+      void openSideChatWith(onOpenSideChat, card.account, card.url)
+        .then((result) => {
+          if (result.ok) {
+            toast(t("roomSideChatOpened", { name: card.account }));
+          } else {
+            toast(result.error
+              ? `${result.error} ${t("roomSideChatCopyHint")}`
+              : t("roomSideChatOpenFailed", { name: card.account }));
+          }
+        })
+        .finally(() => { open.disabled = false; });
+    });
+    const copy = document.createElement("button");
+    copy.className = "mini-btn";
+    copy.type = "button";
+    copy.dataset.sidechatCopy = "1";
+    copy.textContent = t("roomSideChatCopy");
+    copy.addEventListener("click", () => {
+      void copyText(card.url).then((copied) =>
+        toast(t(copied ? "roomCopied" : "roomSideChatCopyFailed")));
+    });
+    actions.append(open, copy);
+    box.append(label, account, actions);
+    return box;
+  }
+
   function appendMessages(entry: RoomEntry, messages: RoomMessage[]) {
     const box = $("room-messages");
+    if (!messages.length) return;
+    // Cache everything fetched (room + my DMs) and always advance
+    // the cursor, even for messages the open channel must not
+    // show — otherwise a DM would wedge or replay forever.
+    const cachedIds = new Set(channelCache.map((m) => Number(m.id)));
+    for (const raw of messages) {
+      const id = Number((raw ?? {} as RoomMessage).id);
+      if (Number.isFinite(id)) {
+        lastMessageId = Math.max(lastMessageId, id);
+        if (!cachedIds.has(id)) {
+          channelCache.push(raw);
+          cachedIds.add(id);
+        }
+      }
+    }
+    if (channelCache.length > 1000) {
+      channelCache.splice(0, channelCache.length - 1000);
+    }
+    const ch = channelOf(entry);
+    messages = messages.filter((m) =>
+      messageInChannel(m, entry.name, ch));
     if (!messages.length) return;
     box.querySelector(".room-empty")?.remove();
     const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
@@ -3803,18 +4661,50 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
         if (Number.isFinite(id)) row.dataset.msgId = String(id);
         let quoteHtml = "";
         if (m.reply_to) {
+          // Quote only resolves inside the same channel: a room
+          // message quoting a DM (or the reverse) shows the
+          // missing-quote label, never the private excerpt.
+          const sameChannel = (x: RoomMessage) =>
+            x.id === m.reply_to &&
+            messageInChannel(x, entry.name, ch);
           const quoted = (recentByRoom.get(entryKey(entry)) || [])
-            .find((x) => x.id === m.reply_to) ||
-            messages.find((x) => x && x.id === m.reply_to);
+            .find(sameChannel) ||
+            channelCache.find(sameChannel) ||
+            messages.find((x) => x && sameChannel(x));
           quoteHtml = `<div class="room-msg-quote">${esc(quoted
             ? t("roomQuotedFrom", { name: typeof quoted.from === "string" && quoted.from ? quoted.from : t("roomUnknownSender"), excerpt: quoteExcerpt(typeof quoted.body === "string" && quoted.body ? quoted.body : "📎") })
             : t("roomQuotedMissing"))}</div>`;
         }
-        row.innerHTML = `<div class="room-msg-head"><strong>${esc(from)}</strong><span>${esc(time)}</span>` +
-          (role() !== "observer" && !isClosed()
+        const workRole = typeof m.from_work_role === "string" &&
+            m.from_work_role.trim()
+          ? m.from_work_role.trim()
+          : members.find((x) => x.name === from)?.workRole || "";
+        const segments = parseSideChatMarkers(body);
+        const hasCard = segments.some((s) => s.kind === "sidechat");
+        row.innerHTML = `<div class="room-msg-head"><strong>${esc(from)}</strong>` +
+          (workRole ? `<span class="room-work-role">${esc(workRole)}</span>` : "") +
+          `<span>${esc(time)}</span>` +
+          (!composerBlockNote()
             ? `<button class="mini-btn room-reply-btn" type="button">${esc(t("roomReply"))}</button>` : "") + `</div>` +
           quoteHtml +
-          (body ? `<div class="room-msg-body">${esc(body)}</div>` : "");
+          (body && !hasCard
+            ? `<div class="room-msg-body">${esc(body)}</div>` : "");
+        if (hasCard) {
+          // Rest of the body stays visible as text around the
+          // card(s); only the exact marker becomes a card.
+          const bodyBox = document.createElement("div");
+          bodyBox.className = "room-msg-body";
+          for (const seg of segments) {
+            if (seg.kind === "text") {
+              if (seg.text) {
+                bodyBox.appendChild(document.createTextNode(seg.text));
+              }
+            } else {
+              bodyBox.appendChild(sideChatCardEl(seg));
+            }
+          }
+          row.appendChild(bodyBox);
+        }
         row.querySelector(".room-reply-btn")?.addEventListener("click", () => {
           replyTo = { id, from, excerpt: quoteExcerpt(body || "📎") };
           renderComposer();
@@ -4110,6 +5000,18 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
 
   function addAttachments(files: File[]) {
     if (!files.length || mediaUploading) return;
+    if (channelOf(active()).kind === "dm") {
+      announce(t("roomDmAttachBlocked"));
+      return;
+    }
+    if (isClosed()) {
+      announce(t("roomClosedNote"));
+      return;
+    }
+    if (!myCan("canMedia")) {
+      announce(t("roomNoMediaNote"));
+      return;
+    }
     const plan = planAttachmentBatch(files);
     for (const ok of plan.accepted) {
       attachments.push({
@@ -4126,7 +5028,11 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
       status("");
     }
     if (attachments.length) renderAttachments();
-    ($("room-input") as HTMLTextAreaElement).focus();
+    // Caption field may be disabled (media-only): focus Send,
+    // the control that can actually finish the job.
+    const field = $("room-input") as HTMLTextAreaElement;
+    if (field.disabled) ($("room-send") as HTMLButtonElement).focus();
+    else field.focus();
   }
 
   // Bulk pick: many files in one dialog (index.html untouched).
@@ -4197,7 +5103,9 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     }
   }
 
-  async function sendMedia(entry: RoomEntry, caption: string) {
+  async function sendMedia(
+    entry: RoomEntry, caption: string, keepDraft = false,
+  ) {
     const queue = [...attachments];
     if (!queue.length) return;
     mediaUploading = true;
@@ -4217,8 +5125,13 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
         sent += 1;
         attachments = attachments.filter((x) => x !== att);
         // Caption rode the first file; clear it now so a retry of
-        // the rest cannot post the same caption twice.
-        if (sent === 1) ($("room-input") as HTMLTextAreaElement).value = "";
+        // the rest cannot post the same caption twice. keepDraft
+        // = caption was withheld (no can_post), so the typed
+        // text was never sent and must not be thrown away.
+        if (sent === 1 && !keepDraft) {
+          ($("room-input") as HTMLTextAreaElement).value = "";
+          drafts.delete(draftKey(entry, { kind: "room" }));
+        }
         if (attachments.length) renderAttachments();
       }
       clearAttachments();
@@ -4257,21 +5170,58 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     if (!entry) { status(t("roomNeedRoom")); return; }
     const field = $("room-input") as HTMLTextAreaElement;
     const body = field.value.trim();
+    const ch = channelOf(entry);
+    if (attachments.length && ch.kind === "dm") {
+      announce(t("roomDmAttachBlocked"));
+      return;
+    }
+    if (attachments.length && !myCan("canMedia")) {
+      announce(t("roomNoMediaNote"));
+      return;
+    }
+    if (attachments.length && isClosed()) {
+      announce(t("roomClosedNote"));
+      return;
+    }
     if (attachments.length && replyTo) { announce(t("roomQuoteMediaBlocked")); return; }
-    if (attachments.length) { await sendMedia(entry, body); return; }
+    if (attachments.length) {
+      // can_media sends the file; the caption additionally
+      // needs can_post (server enforces the same split), so a
+      // media-only sender's draft is withheld, not posted and
+      // not deleted.
+      const canCaption = myCan("canPost");
+      await sendMedia(entry, canCaption ? body : "", !canCaption && !!body);
+      return;
+    }
     if (!body) return;
+    const blockNote = composerBlockNote();
+    if (blockNote) { announce(blockNote); return; }
+    // DM RPC only exists in the newest schema: explain the
+    // re-Run at click time, draft untouched, never 404 silently.
+    if (ch.kind === "dm" && schemaGate()) return;
     busy("room-send", true, t("roomSending"));
     try {
-      await rpc(store, "roomchat_post", {
-        ...auth(entry), p_body: body,
-        p_reply_to: replyTo?.id ?? null, p_client_id: rand(8),
-      });
+      if (ch.kind === "dm") {
+        await rpc(store, "roomchat_dm_post",
+          dmPostArgs(entry, ch.peer, body, replyTo?.id ?? null, rand(8)));
+      } else {
+        await rpc(store, "roomchat_post", {
+          ...auth(entry), p_body: body,
+          p_reply_to: replyTo?.id ?? null, p_client_id: rand(8),
+        });
+      }
       replyTo = null;
       field.value = "";
+      drafts.delete(draftKey(entry, ch));
       status("");
       await poll(true);
       const box = $("room-messages"); box.scrollTop = box.scrollHeight;
-    } catch (e) { announce(friendly(e)); }
+    } catch (e) {
+      // A DM 404 flips the known schema state so the next click
+      // is gated with the re-Run instruction up front.
+      if (ch.kind === "dm") noteActionError(e);
+      else announce(friendly(e));
+    }
     finally { busy("room-send", false, t("roomSend")); renderComposer(); }
   }
   // ---- chat export / import ---------------------------------------
@@ -4326,6 +5276,22 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
       const at = new Date().toISOString();
       const name = roomExportFileName(title, kind);
       const count = buildChatExport(title, all, at).messages.length;
+      const dmCount = all.filter((m) =>
+        typeof m.dm_to === "string" && m.dm_to).length;
+      // Warn BEFORE the file lands in Downloads: an export that
+      // quietly contains private DMs is a leak waiting for a
+      // share. No DMs = no friction, download straight away.
+      if (dmCount > 0) {
+        const yes = await askModal({
+          title: t("roomExportDmConfirmTitle"),
+          body: t("roomExportDmConfirmBody", { count: dmCount, name }),
+          confirmLabel: t("roomExportDmConfirmBtn"),
+        });
+        if (yes === null || active() !== entry) {
+          status(t("roomExportCancelled"));
+          return;
+        }
+      }
       if (kind === "json") {
         downloadTextFile(name,
           JSON.stringify(buildChatExport(title, all, at), null, 2),
@@ -4336,7 +5302,8 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
           "text/markdown;charset=utf-8");
       }
       announce(t(capped ? "roomExportCapped" : "roomExportDone",
-        { count, name }));
+        { count, name }) + (dmCount
+          ? ` ${t("roomExportDmNote", { count: dmCount })}` : ""));
     } catch (e) {
       announce(t("roomExportFail", { error: friendly(e) }));
     } finally {
@@ -4351,7 +5318,7 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
   async function importIntoRoom() {
     if (!importState || importState.busy) return;
     const entry = active();
-    if (!entry || isClosed() || role() === "observer") {
+    if (!entry || isClosed() || !myCan("canPost")) {
       announce(t("roomImportBlocked"));
       return;
     }
@@ -4364,7 +5331,9 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
       body: t("roomImportConfirmBody", {
         count: remaining, room: parsed.room || "?",
         title: displayTitle(entry),
-      }),
+      }) + (parsed.dmSkipped
+        ? ` ${t("roomImportDmSkipped", { count: parsed.dmSkipped })}`
+        : ""),
       confirmLabel: t("roomImportToRoom", { count: remaining }),
     });
     if (yes === null || importState !== state) return;
@@ -4395,7 +5364,10 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
             { done: state.done, total }));
         }
       }
-      announce(t("roomImportPosted", { count: total }));
+      announce(t("roomImportPosted", { count: total }) +
+        (parsed.dmSkipped
+          ? ` ${t("roomImportDmSkipped", { count: parsed.dmSkipped })}`
+          : ""));
       importState = null;
       importPreview.classList.add("hidden");
       importPreview.innerHTML = "";
@@ -4435,6 +5407,9 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
       ? ` ${t("roomImportShowing", { shown, total: parsed.total })}` : "")
       + (parsed.truncated
         ? ` ${t("roomImportCapped", { stored: parsed.messages.length })}`
+        : "")
+      + (parsed.dmSkipped
+        ? ` ${t("roomImportDmSkipped", { count: parsed.dmSkipped })}`
         : "");
     const list = document.createElement("div");
     list.className = "room-import-list";
@@ -4463,6 +5438,7 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     go.className = "btn btn-primary room-import-go";
     go.type = "button";
     go.textContent = t("roomImportToRoom", { count: parsed.messages.length });
+    go.disabled = parsed.messages.length === 0;
     go.addEventListener("click", () => { void importIntoRoom(); });
     const close = document.createElement("button");
     close.className = "mini-btn";
@@ -4990,10 +5966,17 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     select("room-task-assignee").dataset.sig = "";
     renderAll();
     renderScenarios();
+    renderComposer();
     renderPrompts();
     updateBroadcastCount();
     const empty = $("room-messages").querySelector(".room-empty");
-    if (empty) empty.textContent = t(active() ? "roomEmptyChat" : "roomChatNoRoom");
+    if (empty) {
+      const entry = active();
+      const ch = channelOf(entry);
+      empty.textContent = t(!entry ? "roomChatNoRoom"
+        : ch.kind === "dm" ? "roomDmEmpty" : "roomEmptyChat",
+        ch.kind === "dm" ? { name: ch.peer } : undefined);
+    }
     if (store.url && store.anon && connState !== "bad") saveStatus(t("roomSaved"));
     renderFindBar();
     if (attachments.length) renderAttachments();

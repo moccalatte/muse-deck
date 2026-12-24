@@ -55,7 +55,8 @@ assert.ok(
   "stale refresh does not clear the new room's loading flag",
 );
 for (const fn of ["openRoom", "backToList", "closePage"]) {
-  const body = main.slice(main.indexOf(`private fun ${fn}(`));
+  const at = Math.max(main.indexOf(`private fun ${fn}(`), main.indexOf(`fun ${fn}(`));
+  const body = main.slice(at);
   assert.match(
     body.slice(0, 400),
     /invalidateRefresh\(\)/,

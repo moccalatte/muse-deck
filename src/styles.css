@@ -917,6 +917,11 @@ html[data-theme="dark"] .room-pill-bad { color: var(--danger); }
 .room-msg-head { display: flex; gap: 8px; align-items: baseline; font-size: 0.75rem; }
 .room-msg-head span { color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .room-msg-body { margin-top: 2px; font-size: 0.875rem; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+/* Oversize-file side-chat link card inside a message. */
+.room-sidechat-card { white-space: normal; margin: 6px 0; padding: 10px 12px; border: 1px solid var(--hairline); border-radius: 12px; background: var(--surface); }
+.room-sidechat-label { font-weight: 650; overflow-wrap: anywhere; }
+.room-sidechat-account { margin-top: 2px; font-size: 0.8125rem; color: var(--ink-2); overflow-wrap: anywhere; }
+.room-sidechat-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .room-composer { flex: none; display: flex; gap: 8px; align-items: flex-end; border-top: 1px solid var(--hairline); padding-top: 10px; }
 .room-composer textarea { flex: 1; min-width: 0; font-family: inherit; font-size: 0.875rem; resize: vertical; max-height: 140px; }
 .room-attach-hint { flex: none; margin-top: 6px; font-size: 0.75rem; }
@@ -1009,6 +1014,42 @@ html[data-theme="dark"] .room-warn { background: rgba(255,159,10,.18); }
 .room-modal input[type="text"] { width: 100%; height: 36px; font-size: 0.875rem; }
 .room-modal-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
 .room-modal-actions .btn { min-height: 38px; padding: 6px 16px; font-size: 0.875rem; font-weight: 650; }
+
+/* Sidebar toggle: hide the setup/members column, chat takes the
+   whole page at viewport height. Specificity beats the narrow
+   layout's .room-side{display:contents}, so the toggle can always
+   bring the panel back at any width. */
+.room-page.room-side-hidden { display: flex; flex-direction: column; overflow: hidden; }
+.room-page.room-side-hidden .room-head,
+.room-page.room-side-hidden .room-status { flex: none; width: 100%; }
+.room-page.room-side-hidden .room-grid { flex: 1; min-height: 0; width: 100%; max-width: none; grid-template-columns: minmax(0, 1fr); align-items: stretch; }
+.room-page.room-side-hidden .room-side { display: none; }
+.room-page.room-side-hidden .room-chat-card { height: 100%; min-height: 0; position: static; }
+/* Channel chips: Room | DM: Name (+ close). */
+.room-channel-bar { flex: none; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 0 2px; }
+.room-channel-bar:empty { display: none; }
+.room-channel-chip { border: 1px solid var(--hairline); background: var(--surface); color: var(--ink); border-radius: 980px; padding: 4px 12px; font-size: 0.8125rem; font-weight: 600; min-height: 30px; }
+.room-channel-chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.room-channel-close { border: none; background: transparent; color: var(--ink-2); border-radius: 980px; width: 26px; height: 26px; font-size: 0.875rem; }
+.room-channel-close:hover { background: var(--fill); color: var(--ink); }
+.room-work-role { padding: 1px 7px; border-radius: 980px; background: rgba(52,199,89,.16); color: #1d7a3a; font-size: 0.6875rem; font-weight: 650; white-space: nowrap; }
+html[data-theme="dark"] .room-work-role { color: var(--success); }
+.room-perm-summary { color: var(--warning, #9a5b00); }
+.room-perm-check { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 0.875rem; cursor: pointer; }
+.room-perm-check input { width: 18px; height: 18px; flex: none; }
+#room-modal-perm input[type="text"] { width: 100%; height: 36px; font-size: 0.875rem; }
+/* Tour steps point into the side panel: while the tour overlay
+   is up, show the panel again (persisted choice untouched), so
+   no tour target is ever hidden — whichever button started it. */
+body:has(#tour:not(.hidden)) .room-page.room-side-hidden { display: block; overflow-y: auto; }
+body:has(#tour:not(.hidden)) .room-page.room-side-hidden .room-grid { grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); align-items: start; }
+body:has(#tour:not(.hidden)) .room-page.room-side-hidden .room-side { display: flex; }
+body:has(#tour:not(.hidden)) .room-page.room-side-hidden .room-chat-card { height: min(78vh, 860px); min-height: 420px; position: sticky; }
+@media (max-width: 900px) {
+  body:has(#tour:not(.hidden)) .room-page.room-side-hidden .room-grid { grid-template-columns: minmax(0, 1fr); }
+  body:has(#tour:not(.hidden)) .room-page.room-side-hidden .room-side { display: contents; }
+  body:has(#tour:not(.hidden)) .room-page.room-side-hidden .room-chat-card { position: static; height: 70vh; min-height: 380px; }
+}
 
 /* Folders + projects + saved side chats (organize rows share the
    42px virtual list with account rows). */
