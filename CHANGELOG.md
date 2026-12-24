@@ -5,6 +5,14 @@ All notable changes to Muse Deck. Release downloads and checksums are on
 
 ## Unreleased
 
+- **Android Room tab**: the bottom bar's Files entry is now
+  Room & broadcast (📣 Room), a full-height tab above the bar;
+  downloads moved to Settings > Downloads & folder (with a
+  Back button). Inside a room, "Hide panel" collapses members/
+  tasks/manage so the chat gets the full screen; the choice
+  is remembered. Tour and download copy point at the new
+  places.
+
 - **Pre-release polish**: Supabase setup is now a four-click
   wizard on desktop + Android (open Supabase, paste Project URL,
   copy the bundled schema + open your SQL Editor, paste key,

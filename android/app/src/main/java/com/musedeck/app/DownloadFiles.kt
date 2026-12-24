@@ -313,9 +313,9 @@ fun downloadOutcomeMessage(
     indonesian: Boolean
 ): String = when {
     success && indonesian ->
-        "✓ Tersimpan: $fileName di $location. Lihat di tab File."
+        "✓ Tersimpan: $fileName di $location. Lihat di Setelan > Unduhan & folder."
     success ->
-        "✓ Saved: $fileName in $location. See it in the Files tab."
+        "✓ Saved: $fileName in $location. See it in Settings > Downloads & folder."
     indonesian ->
         "✗ $fileName gagal diunduh dan tidak tersimpan di " +
             "$location" +

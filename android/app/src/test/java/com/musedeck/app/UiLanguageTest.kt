@@ -229,7 +229,7 @@ class UiLanguageTest {
                 TourTarget.ADD_ACCOUNT,
                 TourTarget.DECISION_CHIPS,
                 TourTarget.PROJECTS,
-                TourTarget.SETTINGS,
+                TourTarget.ROOM,
                 TourTarget.ACCOUNTS_LIST,
                 TourTarget.PRIVACY_VPN,
                 TourTarget.SETTINGS
@@ -244,7 +244,7 @@ class UiLanguageTest {
                 TourTarget.PROJECTS,
                 TourTarget.DECISION_CHIPS,
                 TourTarget.ACCOUNTS_LIST,
-                TourTarget.SETTINGS,
+                TourTarget.ROOM,
                 TourTarget.ACCOUNTS_LIST,
                 TourTarget.PRIVACY_ROUTE,
                 TourTarget.ACCOUNTS_LIST
@@ -282,10 +282,10 @@ class UiLanguageTest {
             listOf(6), tourTopicStepIndices(TourTopic.TOKEN)
         )
         // Sorotan tiap irisan = layar yang disebut teksnya:
-        // Room dibuka dari Setelan, Project tab Project,
+        // Room tab Room, Project tab Project,
         // sisa token di daftar Akun.
         assertEquals(
-            TourTarget.SETTINGS,
+            TourTarget.ROOM,
             firstRunTourTarget(
                 tourTopicStepIndices(TourTopic.ROOM).single()
             )

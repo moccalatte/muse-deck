@@ -82,7 +82,7 @@ const val WHATS_NEW_STEP_COUNT = 9
  */
 enum class TourTarget {
     CHAT_ROUTE, CHAT_NO_VPN, ACCOUNTS_LIST, ADD_ACCOUNT,
-    DECISION_CHIPS, PROJECTS, SETTINGS, PRIVACY_VPN,
+    DECISION_CHIPS, PROJECTS, ROOM, SETTINGS, PRIVACY_VPN,
     PRIVACY_ROUTE
 }
 
@@ -95,8 +95,8 @@ fun firstRunTourTarget(step: Int): TourTarget = when (
     2 -> TourTarget.ADD_ACCOUNT
     3 -> TourTarget.DECISION_CHIPS
     4 -> TourTarget.PROJECTS
-    // Room & broadcast dibuka dari tab Setelan.
-    5 -> TourTarget.SETTINGS
+    // Room & broadcast: tab Room sendiri di nav bawah.
+    5 -> TourTarget.ROOM
     // Sisa token: info akun ada di daftar Akun.
     6 -> TourTarget.ACCOUNTS_LIST
     7 -> TourTarget.PRIVACY_VPN
@@ -115,8 +115,8 @@ fun whatsNewTourTarget(step: Int): TourTarget = when (
     3 -> TourTarget.DECISION_CHIPS
     // Auto-approve diatur dari menu akun di daftar Akun.
     4 -> TourTarget.ACCOUNTS_LIST
-    // Room & broadcast dibuka dari tab Setelan.
-    5 -> TourTarget.SETTINGS
+    // Room & broadcast: tab Room sendiri di nav bawah.
+    5 -> TourTarget.ROOM
     // Sisa token: info akun ada di daftar Akun.
     6 -> TourTarget.ACCOUNTS_LIST
     7 -> TourTarget.PRIVACY_ROUTE

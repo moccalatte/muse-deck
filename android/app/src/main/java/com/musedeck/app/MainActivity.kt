@@ -407,19 +407,21 @@ class MainActivity : AppCompatActivity() {
     private var hubPendingScroll: ScrollView? = null
     private var lastHubPendingSig: String = ""
 
-    // Views + navigasi bawah 6 tab (Chat/Akun/Project/File/
-    // Privasi/Setelan). Tidak ada drawer lagi: tiap tab layar
+    // Views + navigasi bawah 6 tab (Chat/Akun/Project/Room/
+    // Privasi/Setelan; File di Setelan > Unduhan & folder).
+    // Tidak ada drawer lagi: tiap tab layar
     // penuh, chat tetap hidup di belakang tab lain. Project
     // menu sendiri, keluar dari daftar Akun (folder tetap di
     // Akun) — sama seperti halaman Project desktop.
     private enum class DeckTab {
-        CHAT, ACCOUNTS, PROJECTS, FILES, PRIVACY, SETTINGS
+        CHAT, ACCOUNTS, PROJECTS, ROOM, FILES, PRIVACY, SETTINGS
     }
     private var currentTab: DeckTab = DeckTab.CHAT
     private var chatPage: LinearLayout? = null
     private var accountsPage: LinearLayout? = null
     private var projectsPage: LinearLayout? = null
     private var filesPage: ScrollView? = null
+    private var roomPageHost: FrameLayout? = null
     private var privacyPage: ScrollView? = null
     private var settingsPage: ScrollView? = null
     private val navItems = mutableMapOf<DeckTab, FrameLayout>()
@@ -1369,6 +1371,10 @@ class MainActivity : AppCompatActivity() {
                     else finishTour()
                     return
                 }
+                if (currentTab == DeckTab.FILES) {
+                    showTab(DeckTab.SETTINGS)
+                    return
+                }
                 if (currentTab != DeckTab.CHAT) {
                     showTab(DeckTab.CHAT)
                     return
@@ -1907,7 +1913,7 @@ class MainActivity : AppCompatActivity() {
         }
 
     /**
-     * Navigasi bawah 6 tab: Chat / Akun / Project / File /
+     * Navigasi bawah 6 tab: Chat / Akun / Project / Room /
      * Privasi / Setelan (ikon+label, badge jumlah di Akun dan
      * Project). Chat
      * layar penuh: header akun aktif + chip rute yang SELALU
@@ -1938,11 +1944,14 @@ class MainActivity : AppCompatActivity() {
         accountsPage = buildHubSheet()
         projectsPage = buildProjectsPage()
         filesPage = buildFilesPage()
+        roomPageHost = FrameLayout(this).apply {
+            setBackgroundColor(canvas)
+        }
         privacyPage = buildPrivacyPage()
         settingsPage = buildSettingsPage()
         for (page in listOf(
-            chatPage, accountsPage, projectsPage, filesPage,
-            privacyPage, settingsPage
+            chatPage, accountsPage, projectsPage, roomPageHost,
+            filesPage, privacyPage, settingsPage
         )) {
             pages.addView(
                 page,
@@ -1993,7 +2002,7 @@ class MainActivity : AppCompatActivity() {
             Triple(DeckTab.CHAT, "💬", s("Chat", "Chat")),
             Triple(DeckTab.ACCOUNTS, "👥", s("Akun", "Accounts")),
             Triple(DeckTab.PROJECTS, "🗂", s("Project", "Projects")),
-            Triple(DeckTab.FILES, "📁", s("File", "Files")),
+            Triple(DeckTab.ROOM, "📣", s("Room", "Room")),
             Triple(DeckTab.PRIVACY, "🛡", s("Privasi", "Privacy")),
             Triple(DeckTab.SETTINGS, "⚙", s("Setelan", "Settings"))
         )
@@ -2082,6 +2091,8 @@ class MainActivity : AppCompatActivity() {
             if (tab == DeckTab.ACCOUNTS) View.VISIBLE else View.GONE
         projectsPage?.visibility =
             if (tab == DeckTab.PROJECTS) View.VISIBLE else View.GONE
+        roomPageHost?.visibility =
+            if (tab == DeckTab.ROOM) View.VISIBLE else View.GONE
         filesPage?.visibility =
             if (tab == DeckTab.FILES) View.VISIBLE else View.GONE
         privacyPage?.visibility =
@@ -2089,7 +2100,10 @@ class MainActivity : AppCompatActivity() {
         settingsPage?.visibility =
             if (tab == DeckTab.SETTINGS) View.VISIBLE else View.GONE
         for ((itemTab, item) in navItems) {
-            val selected = itemTab == tab
+            // Files lives under Settings: keep that tab lit.
+            val selected = itemTab == tab ||
+                (tab == DeckTab.FILES &&
+                    itemTab == DeckTab.SETTINGS)
             item.isSelected = selected
             val tabName = navLabels[itemTab]?.text ?: ""
             item.contentDescription = if (selected) {
@@ -2120,11 +2134,27 @@ class MainActivity : AppCompatActivity() {
             }
             DeckTab.ACCOUNTS -> refreshHub()
             DeckTab.PROJECTS -> refreshProjects()
+            DeckTab.ROOM -> ensureRoomPage()
             DeckTab.FILES -> refreshFiles()
             DeckTab.PRIVACY -> refreshPrivacy()
             DeckTab.SETTINGS -> Unit
         }
+        // Room poll/back only while its tab is on screen:
+        // leaving must not keep RPCs (or Back) alive behind
+        // another tab, returning resumes without a rebuild.
+        activeRoomPage?.setTabVisible(tab == DeckTab.ROOM)
         tourOverlay?.bringToFront()
+    }
+
+    /** Room tab: build the page once into its host, reuse it. */
+    private fun ensureRoomPage() {
+        val host = roomPageHost ?: return
+        val page = activeRoomPage
+        if (page == null || !page.hasOverlay()) {
+            RoomPage(host).show()
+        } else {
+            page.reattachTo(host)
+        }
     }
 
     /** Warna avatar akun: palet tetap, dipilih dari id akun. */
@@ -2743,7 +2773,10 @@ class MainActivity : AppCompatActivity() {
     private fun refreshFiles() {
         val content = filesContent ?: return
         content.removeAllViews()
-        content.addView(pageTitle(s("File", "Files")))
+        content.addView(fullButton(s("← Kembali", "← Back")) {
+            showTab(DeckTab.SETTINGS)
+        })
+        content.addView(pageTitle(s("Unduhan & folder", "Downloads & folder")))
         content.addView(
             label(
                 downloadFolderLabel() + "\n" + if (
@@ -3188,16 +3221,16 @@ class MainActivity : AppCompatActivity() {
         val last = store.recentDownloads().firstOrNull()
         lastDownloadText?.text = if (last == null) {
             s(
-                "Belum ada unduhan. Ketuk untuk membuka tab File.",
-                "No downloads yet. Tap to open the Files tab."
+                "Belum ada unduhan. Ketuk untuk membuka Unduhan & folder.",
+                "No downloads yet. Tap to open Downloads & folder."
             )
         } else {
             "⬇ ${last.fileName}\n${last.location} · " +
                 relativeTimeShort(
                     last.atMs, System.currentTimeMillis(), uiLang
                 ) + s(
-                    "\nKetuk untuk membuka tab File.",
-                    "\nTap to open the Files tab."
+                    "\nKetuk untuk membuka Unduhan & folder.",
+                    "\nTap to open Downloads & folder."
                 )
         }
         lastDownloadText?.contentDescription =
@@ -3244,7 +3277,7 @@ class MainActivity : AppCompatActivity() {
             ) to { notificationsDialog() },
             s(
                 "Room & broadcast", "Room & broadcast"
-            ) to { roomBroadcastDialog() },
+            ) to { showTab(DeckTab.ROOM) },
             s("Ulangi tour", "Replay the tour") to {
                 showTourReplay()
             },
@@ -3294,12 +3327,8 @@ class MainActivity : AppCompatActivity() {
      * pemilik/member selalu dari isian pengguna atau link undangan.
      */
     private fun roomBroadcastDialog() {
-        val frame = rootFrame ?: run {
-            toast(s("Halaman belum siap, coba lagi.", "Page not ready, try again."))
-            return
-        }
-        if (frame.findViewWithTag<View>("roomBroadcastPage") != null) return
-        RoomPage(frame).show()
+        // Deep link / notification entry: land on the Room tab.
+        showTab(DeckTab.ROOM)
     }
 
     /**
@@ -3406,6 +3435,10 @@ class MainActivity : AppCompatActivity() {
         // Invite-by-link is advanced-only (one main flow first):
         // collapsed until the user opens it or a link is made.
         private var advancedOpen: Boolean = false
+        // Detail panel drawer (members/tasks/manage): hidden =
+        // chat box gets the full height. Persisted choice.
+        private var panelHidden: Boolean =
+            prefs.getBoolean("room_panel_hidden", false)
         private var joinAdvancedOpen: Boolean = false
 
         // Live field/box refs for the current render.
@@ -3432,7 +3465,9 @@ class MainActivity : AppCompatActivity() {
         private val pollHandler = Handler(Looper.getMainLooper())
         private val pollRunnable = object : Runnable {
             override fun run() {
-                if (overlay == null) return
+                if (overlay == null ||
+                    currentTab != DeckTab.ROOM
+                ) return
                 val room = currentRoom()
                 if (room != null && !busy && !loading) {
                     refreshDetail(room, silent = true, initial = false)
@@ -3445,7 +3480,7 @@ class MainActivity : AppCompatActivity() {
             migrateLegacyInvite()
             content = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(16), dp(10), dp(16), dp(32))
+                setPadding(dp(12), dp(8), dp(12), dp(24))
             }
             overlay = ScrollView(this@MainActivity).apply {
                 tag = "roomBroadcastPage"
@@ -3469,12 +3504,14 @@ class MainActivity : AppCompatActivity() {
             activeRoomPage = this
             // Tombol Back HP: dari detail kembali ke daftar room
             // dulu, dari daftar menutup halaman — bukan pindah tab.
-            backCallback = object : OnBackPressedCallback(true) {
+            backCallback = object : OnBackPressedCallback(
+                currentTab == DeckTab.ROOM
+            ) {
                 override fun handleOnBackPressed() {
                     if (openSlug != null) {
                         backToList()
                     } else {
-                        closePage()
+                        showTab(DeckTab.CHAT)
                     }
                 }
             }
@@ -3493,6 +3530,33 @@ class MainActivity : AppCompatActivity() {
          * Open a room by slug (notification tap). False when the
          * room is no longer saved here; the caller explains.
          */
+        /** Tab shown/hidden: poll + Back follow visibility. */
+        fun hasOverlay(): Boolean = overlay != null
+
+        fun setTabVisible(visible: Boolean) {
+            backCallback?.isEnabled = visible
+            pollHandler.removeCallbacks(pollRunnable)
+            if (visible) {
+                // Back on screen: this room counts as seen
+                // again, and stale data refreshes now, not
+                // at the next 6s poll.
+                RoomNotifyRuntime.openRoomSlug = openSlug
+                RoomNotifyRuntime.openDmPeer = activeDmPeer
+                val room = currentRoom()
+                if (overlay != null && room != null &&
+                    !busy && !loading
+                ) {
+                    refreshDetail(room, silent = true, initial = false)
+                    pollHandler.postDelayed(pollRunnable, 6000L)
+                }
+            } else {
+                // Off screen: new messages must notify again,
+                // never be swallowed as "being viewed".
+                RoomNotifyRuntime.openRoomSlug = null
+                RoomNotifyRuntime.openDmPeer = null
+            }
+        }
+
         fun openRoomBySlug(
             slug: String,
             dmPeer: String? = null
@@ -3563,8 +3627,9 @@ class MainActivity : AppCompatActivity() {
          * (drafts are captured by render; message cards are
          * force-rebuilt via messagesSig).
          */
-        fun reattachTo(newFrame: FrameLayout) {
+        fun reattachTo(newFrame: FrameLayout, force: Boolean = false) {
             val ov = overlay ?: return
+            if (!force && ov.parent === newFrame) return
             (ov.parent as? ViewGroup)?.removeView(ov)
             frame = newFrame
             ov.setBackgroundColor(canvas)
@@ -4931,7 +4996,7 @@ class MainActivity : AppCompatActivity() {
 
         private fun renderList() {
             content.addView(fullButton(s("← Kembali", "← Back")) {
-                closePage()
+                showTab(DeckTab.CHAT)
             })
             content.addView(pageTitle("Room & broadcast"))
             content.addView(
@@ -4958,7 +5023,9 @@ class MainActivity : AppCompatActivity() {
                 renderSetupSection(step = 0)
             }
             renderBroadcastSection()
-            content.addView(fullButton(s("Tutup", "Close")) { closePage() })
+            content.addView(fullButton(s("Tutup", "Close")) {
+                showTab(DeckTab.CHAT)
+            })
         }
 
         private fun renderRoomsSection() {
@@ -5059,11 +5126,12 @@ class MainActivity : AppCompatActivity() {
 
         private fun modeChips(
             selected: String,
+            target: LinearLayout = content,
             onPick: (String) -> Unit
         ) {
             for (mode in ROOM_MODES) {
                 val mark = if (mode == selected) "✓ " else ""
-                content.addView(
+                target.addView(
                     fullButton(
                         mark + modeLabel(mode) + "\n" + modeDesc(mode),
                         primary = mode == selected
@@ -5857,8 +5925,32 @@ class MainActivity : AppCompatActivity() {
                 }
             )
             content.addView(pageTitle(room.displayTitle()))
+            content.addView(
+                fullButton(
+                    if (panelHidden) {
+                        s(
+                            "▸ Tampilkan panel (anggota, tugas, kelola)",
+                            "▸ Show panel (members, tasks, manage)"
+                        )
+                    } else {
+                        s(
+                            "▾ Sembunyikan panel — chat layar penuh",
+                            "▾ Hide panel — full-screen chat"
+                        )
+                    }
+                ) {
+                    captureDrafts()
+                    panelHidden = !panelHidden
+                    prefs.edit()
+                        .putBoolean("room_panel_hidden", panelHidden)
+                        .apply()
+                    render()
+                }
+            )
             headerBox = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
+                visibility =
+                    if (panelHidden) View.GONE else View.VISIBLE
             }
             content.addView(headerBox)
             renderHeader(room)
@@ -5892,7 +5984,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             )
-            content.addView(
+            if (!panelHidden) content.addView(
                 fullButton(roomNotifyModeButtonText(room)) {
                     roomNotifyModeDialog(room)
                 }
@@ -6497,9 +6589,16 @@ class MainActivity : AppCompatActivity() {
                 )
             )
 
+            // --- members / tasks / manage: panel drawer ---
+            val panelBox = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility =
+                    if (panelHidden) View.GONE else View.VISIBLE
+            }
+            content.addView(panelBox)
             // --- members ---
-            content.addView(sectionTitle(s("Anggota", "Members")))
-            content.addView(
+            panelBox.addView(sectionTitle(s("Anggota", "Members")))
+            panelBox.addView(
                 wrapLabel(
                     s(
                         "● siap balas · ◔ cek berkala (bisa telat) · ◑ mendengarkan, belum tentu balas · ◍ standby macet · ◐ online, belum standby · ○ offline. " +
@@ -6518,9 +6617,9 @@ class MainActivity : AppCompatActivity() {
             membersBox = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
             }
-            content.addView(membersBox)
+            panelBox.addView(membersBox)
             renderMembers(room)
-            content.addView(
+            panelBox.addView(
                 fullButton(
                     (if (advancedOpen) "▾ " else "▸ ") + s(
                         "Pilihan lanjutan — member eksternal via link",
@@ -6569,18 +6668,18 @@ class MainActivity : AppCompatActivity() {
                     }
                 )
                 addInviteFileButtons(box, room, lastInviteName)
-                content.addView(box)
+                panelBox.addView(box)
             }
             if (!advancedOpen) {
                 // Main flow only; link tools stay collapsed.
             } else if (room.myRole == "owner" || room.myRole.isBlank()) {
-                content.addView(
+                panelBox.addView(
                     wrapLabel(
                         s("Tambah anggota / bot", "Add a member / bot"),
                         bold = true, color = ink
                     )
                 )
-                content.addView(
+                panelBox.addView(
                     wrapLabel(
                         s(
                             "Nama bebas. Sesudah ditambah, link undangannya tersalin dan bisa disimpan/dibagikan sebagai file .txt/.env — kirim ke orang/bot-nya. Token tidak ditampilkan di layar; link tersimpan di HP ini supaya bisa disalin lagi.",
@@ -6594,7 +6693,7 @@ class MainActivity : AppCompatActivity() {
                     android.text.InputType.TYPE_CLASS_TEXT or
                         android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                 )
-                content.addView(addMemberField)
+                panelBox.addView(addMemberField)
                 for (role in listOf("agent", "observer")) {
                     val mark = if (role == addMemberRole) "✓ " else ""
                     val text = if (role == "agent") {
@@ -6608,7 +6707,7 @@ class MainActivity : AppCompatActivity() {
                             "Observer — can only read"
                         )
                     }
-                    content.addView(
+                    panelBox.addView(
                         fullButton(
                             mark + text,
                             primary = role == addMemberRole
@@ -6619,14 +6718,14 @@ class MainActivity : AppCompatActivity() {
                         }
                     )
                 }
-                content.addView(
+                panelBox.addView(
                     fullButton(
                         s("Tambah anggota + buat link", "Add member + make link"),
                         primary = true
                     ) { addMember(room) }
                 )
             } else {
-                content.addView(
+                panelBox.addView(
                     wrapLabel(
                         s(
                             "Hanya pemilik room yang bisa menambah/menghapus anggota. Kamu bisa menyalin linkmu sendiri di bagian bawah.",
@@ -6637,7 +6736,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             // --- chat export / import ---
-            content.addView(
+            panelBox.addView(
                 sectionTitle(
                     s(
                         "Ekspor / impor chat ROOM ini",
@@ -6645,7 +6744,7 @@ class MainActivity : AppCompatActivity() {
                     )
                 )
             )
-            content.addView(
+            panelBox.addView(
                 wrapLabel(
                     s(
                         "Ekspor menyimpan semua pesan ROOM \"${room.displayTitle()}\" ini ke file, termasuk DM yang bisa kamu baca (ditandai dm_to; tanpa token/kunci, lampiran hanya disebut namanya). .json = lengkap untuk diimpor lagi (HP/desktop), .md = transkrip yang enak dibaca dan juga bisa diimpor. Impor mengirim ulang pesan room dari file KE ROOM INI sebagai kamu (${room.myName}); pesan DM di file DILEWATI dan dihitung, tidak pernah jadi pesan room.",
@@ -6653,7 +6752,7 @@ class MainActivity : AppCompatActivity() {
                     )
                 )
             )
-            content.addView(
+            panelBox.addView(
                 fullButton(
                     s(
                         "⬇ Ekspor chat ROOM ini (.json) — simpan file",
@@ -6661,7 +6760,7 @@ class MainActivity : AppCompatActivity() {
                     )
                 ) { exportChat(room, share = false, markdown = false) }
             )
-            content.addView(
+            panelBox.addView(
                 fullButton(
                     s(
                         "⬇ Ekspor chat ROOM ini (.json) — bagikan file",
@@ -6669,7 +6768,7 @@ class MainActivity : AppCompatActivity() {
                     )
                 ) { exportChat(room, share = true, markdown = false) }
             )
-            content.addView(
+            panelBox.addView(
                 fullButton(
                     s(
                         "⬇ Ekspor chat ROOM ini (.md) — simpan file",
@@ -6677,7 +6776,7 @@ class MainActivity : AppCompatActivity() {
                     )
                 ) { exportChat(room, share = false, markdown = true) }
             )
-            content.addView(
+            panelBox.addView(
                 fullButton(
                     s(
                         "⬇ Ekspor chat ROOM ini (.md) — bagikan file",
@@ -6685,7 +6784,7 @@ class MainActivity : AppCompatActivity() {
                     )
                 ) { exportChat(room, share = true, markdown = true) }
             )
-            content.addView(
+            panelBox.addView(
                 fullButton(
                     s(
                         "⬆ Impor chat ROOM dari file ekspor (.json/.md) ke room ini",
@@ -6722,22 +6821,22 @@ class MainActivity : AppCompatActivity() {
             )
 
             // --- tasks ---
-            content.addView(sectionTitle(s("Tugas", "Tasks")))
+            panelBox.addView(sectionTitle(s("Tugas", "Tasks")))
             tasksBox = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
             }
-            content.addView(tasksBox)
+            panelBox.addView(tasksBox)
             renderTasks(room)
             val taskBlock = gate(room, RoomPermissionAction.TASKS)
             if (taskBlock != PermissionBlock.NONE) {
-                content.addView(
+                panelBox.addView(
                     wrapLabel(
                         permissionReason(taskBlock), color = danger
                     )
                 )
             }
             if (taskBlock == PermissionBlock.NONE) {
-                content.addView(
+                panelBox.addView(
                     wrapLabel(
                         s("Tugas baru", "New task"),
                         bold = true, color = ink
@@ -6750,7 +6849,7 @@ class MainActivity : AppCompatActivity() {
                         android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES,
                     minL = 1, maxL = 3
                 )
-                content.addView(taskTitleField)
+                panelBox.addView(taskTitleField)
                 taskAssigneeField = field(
                     s(
                         "Untuk siapa? (nama anggota, boleh kosong)",
@@ -6759,8 +6858,8 @@ class MainActivity : AppCompatActivity() {
                     taskAssignee,
                     android.text.InputType.TYPE_CLASS_TEXT
                 )
-                content.addView(taskAssigneeField)
-                content.addView(
+                panelBox.addView(taskAssigneeField)
+                panelBox.addView(
                     fullButton(s("Tambah tugas", "Add task"), primary = true) {
                         addTask(room)
                     }
@@ -6768,18 +6867,18 @@ class MainActivity : AppCompatActivity() {
             }
 
             // --- relay mode ---
-            content.addView(
+            panelBox.addView(
                 sectionTitle(
                     s("Mode estafet (cara kirim)", "Relay mode (how sending works)")
                 )
             )
             if (room.myRole == "owner" || room.myRole.isBlank()) {
-                modeChips(modeChoice) { picked ->
+                modeChips(modeChoice, panelBox) { picked ->
                     captureDrafts()
                     modeChoice = picked
                     render()
                 }
-                content.addView(
+                panelBox.addView(
                     wrapLabel(
                         s(
                             "Pengirim pilihan (hanya untuk mode Satu pengirim saja; kosong = kamu)",
@@ -6793,14 +6892,14 @@ class MainActivity : AppCompatActivity() {
                     designatedName,
                     android.text.InputType.TYPE_CLASS_TEXT
                 )
-                content.addView(designatedField)
-                content.addView(
+                panelBox.addView(designatedField)
+                panelBox.addView(
                     fullButton(
                         s("Terapkan mode", "Apply mode"), primary = true
                     ) { applyMode(room) }
                 )
             } else {
-                content.addView(
+                panelBox.addView(
                     wrapLabel(
                         s(
                             "Mode sekarang: ${modeLabel(room.mode)}. ${modeDesc(room.mode)} Hanya pemilik yang bisa mengganti mode.",
@@ -6811,10 +6910,10 @@ class MainActivity : AppCompatActivity() {
             }
 
             // --- room management ---
-            content.addView(
+            panelBox.addView(
                 sectionTitle(s("Kelola room", "Manage room"))
             )
-            if (advancedOpen) content.addView(
+            if (advancedOpen) panelBox.addView(
                 fullButton(
                     s("Salin link undanganku", "Copy my invite link")
                 ) {
@@ -6842,7 +6941,7 @@ class MainActivity : AppCompatActivity() {
                 }
             )
             if (room.myRole == "owner" || room.myRole.isBlank()) {
-                content.addView(
+                panelBox.addView(
                     fullButton(s("Ganti judul room", "Rename room")) {
                         if (blockedByOldSchema("rename_room")) {
                             return@fullButton
@@ -6860,7 +6959,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 )
                 if (room.closed) {
-                    content.addView(
+                    panelBox.addView(
                         fullButton(
                             s("Buka room lagi", "Reopen room"),
                             primary = true
@@ -6879,7 +6978,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     )
                 } else {
-                    content.addView(
+                    panelBox.addView(
                         fullButton(s("Tutup room sementara", "Close room for now")) {
                             if (blockedByOldSchema("close")) {
                                 return@fullButton
@@ -6895,7 +6994,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     )
                 }
-                content.addView(
+                panelBox.addView(
                     fullButton(
                         s("Hapus room permanen", "Delete room permanently"),
                         dangerButton = true
@@ -6918,7 +7017,7 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             if (room.myRole == "owner") {
-                content.addView(
+                panelBox.addView(
                     wrapLabel(
                         s(
                             "Kamu pemilik room ini, jadi tidak bisa 'keluar' (room akan kehilangan pemilik). Tutup room sementara, hapus permanen, atau hapus dari HP ini saja.",
@@ -6930,7 +7029,7 @@ class MainActivity : AppCompatActivity() {
             if (room.myRole.isNotBlank()) {
                 // Owner-only buttons are absent for members; say why,
                 // or their absence reads as a broken page.
-                content.addView(
+                panelBox.addView(
                     wrapLabel(
                         s(
                             "Kamu bukan pemilik room ini, jadi tombol tutup/buka/hapus room hanya ada di pemilik. Kamu bisa keluar dari room di bawah ini.",
@@ -6939,7 +7038,7 @@ class MainActivity : AppCompatActivity() {
                     )
                 )
             }
-            content.addView(
+            panelBox.addView(
                 fullButton(
                     s("Keluar dari room", "Leave room"),
                     dangerButton = true
@@ -6962,7 +7061,7 @@ class MainActivity : AppCompatActivity() {
                 }
             )
             }
-            content.addView(
+            panelBox.addView(
                 fullButton(
                     s(
                         "Hapus dari HP ini saja (tanpa keluar)",
@@ -6982,7 +7081,7 @@ class MainActivity : AppCompatActivity() {
                     ) { removeRoomLocally(room, leftServer = false) }
                 }
             )
-            content.addView(
+            panelBox.addView(
                 fullButton(s("← Daftar room", "← Room list")) {
                     backToList()
                 }
@@ -16812,7 +16911,7 @@ class MainActivity : AppCompatActivity() {
         // An open Room & broadcast page lives on the old root
         // frame: move it to the new one instead of orphaning it
         // (invisible page, live poll/Back, duplicate page on top).
-        rootFrame?.let { activeRoomPage?.reattachTo(it) }
+        roomPageHost?.let { activeRoomPage?.reattachTo(it, force = true) }
         renderAccounts()
         activeAccountId?.let { showAccount(it, loadHome = false) }
         renderState()
@@ -17044,14 +17143,14 @@ class MainActivity : AppCompatActivity() {
             ),
             s(
                 "Menu ☰ diganti bar bawah: Chat, Akun, " +
-                    "Project, File, Privasi, Setelan — badge " +
+                    "Project, Room, Privasi, Setelan — badge " +
                     "menunjukkan jumlah akun dan projectmu. " +
                     "Di atas chat selalu ada chip rute (yang " +
                     "dilingkari biru): timezone, bahasa " +
                     "halaman, dan bukti IP. Hijau hanya bila " +
                     "IP terbukti berganti lewat VPN.",
                 "The ☰ menu is replaced by a bottom bar: Chat, " +
-                    "Accounts, Projects, Files, Privacy, " +
+                    "Accounts, Projects, Room, Privacy, " +
                     "Settings — badges show how many accounts " +
                     "and projects you have. Above the chat " +
                     "there is always a route chip (circled in " +
@@ -17163,7 +17262,7 @@ class MainActivity : AppCompatActivity() {
                 "Room & broadcast via your Supabase"
             ),
             s(
-                "Di tab Setelan ini ada Room & broadcast: " +
+                "Tab Room di bawah berisi Room & broadcast: " +
                     "ruang chat bersama untuk kamu dan " +
                     "anggota/bot lain, berjalan di project " +
                     "Supabase milikmu sendiri (gratis). Isi " +
@@ -17175,7 +17274,7 @@ class MainActivity : AppCompatActivity() {
                     "key. Lampiran room maks 25 MB per file " +
                     "(gambar maks 8 MB); file lebih besar " +
                     "kirim sebagai link Drive.",
-                "This Settings tab holds Room & broadcast: " +
+                "The Room tab below holds Room & broadcast: " +
                     "a shared chat space for you and other " +
                     "members/bots, running on your own " +
                     "Supabase project (free). Fill in the " +
@@ -17216,18 +17315,18 @@ class MainActivity : AppCompatActivity() {
             )
         ),
         TourStep(
-            s("Privasi + File + Setelan", "Privacy + Files + Settings"),
+            s("Privasi + Room + Setelan", "Privacy + Room + Settings"),
             s(
                 "Tab Privasi berisi kartu rute, switch VPN, " +
                     "impor .conf, fail-closed yang selalu nyala, " +
                     "ringkasan akun/RAM, dan unduhan terakhir. " +
-                    "Tab File berisi daftar unduhan. Tab Setelan " +
+                    "Daftar unduhan ada di Setelan > Unduhan & folder. Tab Setelan " +
                     "berisi semua pengaturan lama, termasuk " +
                     "Ulangi tour. Tour ini tidak tampil lagi.",
                 "The Privacy tab holds the route card, VPN " +
                     "switch, .conf import, always-on fail-closed, " +
                     "account/RAM summary, and the last download. " +
-                    "The Files tab holds your downloads. The " +
+                    "Your downloads live in Settings > Downloads & folder. The " +
                     "Settings tab holds every old setting, " +
                     "including Replay the tour. This tour will " +
                     "not show again."
@@ -17274,7 +17373,7 @@ class MainActivity : AppCompatActivity() {
                     "terlihat, matikan untuk menyambungkan " +
                     "lagi profil VPN sebelumnya. Di bawah " +
                     "ada 6 tab: " +
-                    "Chat, Akun, Project, File, Privasi, " +
+                    "Chat, Akun, Project, Room, Privasi, " +
                     "Setelan. Lonceng " +
                     "🔔 di kanan atas menghitung akun yang " +
                     "menunggu keputusanmu.",
@@ -17287,7 +17386,7 @@ class MainActivity : AppCompatActivity() {
                     "connection with your real IP visible, " +
                     "off to reconnect your previous VPN " +
                     "profile. Below are 6 tabs: " +
-                    "Chat, Accounts, Projects, Files, Privacy, " +
+                    "Chat, Accounts, Projects, Room, Privacy, " +
                     "Settings. " +
                     "The 🔔 bell at the top right counts " +
                     "accounts waiting for your decision."
@@ -17390,7 +17489,7 @@ class MainActivity : AppCompatActivity() {
                 "6. Room & broadcast (your Supabase)"
             ),
             s(
-                "Di tab Setelan ini ada Room & broadcast: " +
+                "Tab Room di bawah berisi Room & broadcast: " +
                     "ruang chat bersama untuk kamu dan " +
                     "anggota/bot lain, berjalan di project " +
                     "Supabase milikmu sendiri (gratis). Isi " +
@@ -17403,7 +17502,7 @@ class MainActivity : AppCompatActivity() {
                     "Lampiran room maks 25 MB per file " +
                     "(gambar maks 8 MB); file lebih besar " +
                     "kirim sebagai link Drive.",
-                "This Settings tab holds Room & broadcast: " +
+                "The Room tab below holds Room & broadcast: " +
                     "a shared chat space for you and other " +
                     "members/bots, running on your own " +
                     "Supabase project (free). Fill in the " +
@@ -17466,14 +17565,14 @@ class MainActivity : AppCompatActivity() {
             )
         ),
         TourStep(
-            s("9. File, Setelan, lalu selesai", "9. Files, Settings, then done"),
+            s("9. Unduhan, Setelan, lalu selesai", "9. Downloads, Settings, then done"),
             s(
-                "Tab File berisi daftar unduhanmu (nama + folder tujuan selalu disebut). Tab Setelan " +
+                "Setelan > Unduhan & folder berisi daftar unduhanmu (nama + folder tujuan selalu disebut). Tab Setelan " +
                     "ini berisi semuanya: Jalur internet, " +
                     "Privasi, Tes kebocoran, Bahasa, Pembaruan, " +
                     "Diagnostik, Unduhan, Notifikasi, Room & broadcast (lampirkan banyak file, tempel clipboard, ekspor/impor chat room .json/.md), dan Ulangi " +
                     "tour. Selesai — selamat memakai Muse Deck!",
-                "The Files tab holds your downloads (name + destination folder always stated). This " +
+                "Settings > Downloads & folder holds your downloads (name + destination folder always stated). This " +
                     "Settings tab holds everything else: Internet " +
                     "route, Privacy, Leak test, Language, " +
                     "Updates, Diagnostics, Downloads, " +
@@ -17695,6 +17794,10 @@ class MainActivity : AppCompatActivity() {
             TourTarget.PROJECTS -> {
                 showTab(DeckTab.PROJECTS)
                 projectsPage?.let { highlightTourTarget(it) }
+            }
+            TourTarget.ROOM -> {
+                showTab(DeckTab.ROOM)
+                roomPageHost?.let { highlightTourTarget(it) }
             }
             TourTarget.SETTINGS -> {
                 showTab(DeckTab.SETTINGS)

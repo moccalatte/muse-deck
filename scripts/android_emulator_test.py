@@ -7,7 +7,7 @@ nyata (chat+chip rute+navigasi bawah -> layar Akun -> + Tambah
 akun -> radar/kotak keputusan -> Privasi+switch VPN -> Setelan;
 Lanjut/Kembali/Selesai, screenshot tiap langkah) -> chat layar
 penuh dengan chip rute selalu kelihatan + navigasi bawah 6 tab
-(Chat/Akun/Project/File/Privasi/Setelan, badge jumlah akun di Akun) +
+(Chat/Akun/Project/Room/Privasi/Setelan, badge jumlah akun di Akun) +
 layar Akun full-screen (judul+jumlah, search+chip nempel, grup
 PIN+A-Z, avatar berwarna+kode negara+toggle, HANYA ultra-compact
 tanpa toggle kepadatan, + Tambah akun + Tidurkan idle di bawah,
@@ -290,8 +290,10 @@ def open_privacy():
 
 def open_files():
     if not files_open():
-        tap_tab("File", "Files")
-    assert files_open(), "tab File tidak terbuka"
+        open_settings()
+        row = scroll_page_until(text="Unduhan & folder")
+        tap_node(row)
+    assert files_open(), "Unduhan & folder tidak terbuka"
 
 
 def projects_open(xml=None):
@@ -484,7 +486,7 @@ def scroll_page_until(desc=None, text=None, contains=None, tries=22):
 
 def open_settings_row(row_text, settings_text=None):
     # Baris pengaturan: sebagian di tab Privasi (impor/kelola
-    # profil), Unduhan di tab File, sisanya tab Setelan.
+    # profil), Unduhan via Setelan, sisanya tab Setelan.
     if row_text in ("Unduhan", "Downloads"):
         open_files()
         return
@@ -765,7 +767,7 @@ def main():
         "tombol hamburger lama harus sudah hilang"
     assert find(xml, text="\U0001f514") is not None, \
         "lonceng kotak keputusan tidak tampil di header chat"
-    for tab in ("Chat", "Akun", "Project", "File", "Privasi", "Setelan"):
+    for tab in ("Chat", "Akun", "Project", "Room", "Privasi", "Setelan"):
         assert find(xml, text=tab) is not None, \
             f"tab navigasi bawah {tab} tidak tampil"
     assert not hub_open(xml), "Akun harus tertutup sesudah tour"
@@ -838,9 +840,9 @@ def main():
                 "Bahasa tampilan (Indonesia/English)",
                 "Pembaruan aplikasi",
                 "Diagnostik (laporan untuk dibagikan)",
-                "Unduhan (tab File: daftar + folder tujuan)",
-                "Notifikasi VPN, download, agent",
-                "Room & broadcast (chat room + kirim ke semua akun)",
+                "Unduhan & folder",
+                "Notifikasi VPN, download, agent, pesan room",
+                "Room & broadcast",
                 "Ulangi tour"):
         node = scroll_page_until(text=row)
         print(f"[ok] setelan berisi {row}", flush=True)
@@ -1125,7 +1127,7 @@ def main():
     screenshot("whatsnew-step-1-nav")
     for step, needle in ((2,"Tab Project"),(3,"Akun ultra-compact"),
                          (4,"Auto-approve smart"),(5,"Supabase"),
-                         (6,"token"),(7,"Privasi + File"),
+                         (6,"token"),(7,"Privasi + Room"),
                          (8,"Shortcut")):
         node, _ = wait_for(f"tombol Lanjut yang baru ke {step}", text="Lanjut")
         tap_node(node)
@@ -1220,7 +1222,7 @@ def main():
     launch()
     assert chat_open(), "chat 360dp font besar tidak terbuka"
     wait_for("chip rute 360dp", contains="VPN mati")
-    for tab in ("Chat", "Akun", "Project", "File", "Privasi", "Setelan"):
+    for tab in ("Chat", "Akun", "Project", "Room", "Privasi", "Setelan"):
         wait_for(f"tab 360dp {tab}", text=tab)
     assert_within_screen(dump_ui(), "chat 360dp font 1.3")
     screenshot("main-360dp-font-besar")
@@ -1236,9 +1238,9 @@ def main():
                 "Bahasa tampilan (Indonesia/English)",
                 "Pembaruan aplikasi",
                 "Diagnostik (laporan untuk dibagikan)",
-                "Unduhan (tab File: daftar + folder tujuan)",
-                "Notifikasi VPN, download, agent",
-                "Room & broadcast (chat room + kirim ke semua akun)",
+                "Unduhan & folder",
+                "Notifikasi VPN, download, agent, pesan room",
+                "Room & broadcast",
                 "Ulangi tour"):
         scroll_page_until(text=row)
         print(f"[ok] baris Setelan utuh 360dp {row}", flush=True)
@@ -1425,7 +1427,7 @@ def main():
     open_chat()
 
     # --- notifikasi peristiwa: toggle suara ---
-    open_settings_row("Notifikasi VPN, download, agent")
+    open_settings_row("Notifikasi VPN, download, agent, pesan room")
     wait_for("dialog Notifikasi", contains="Notifikasi sistem")
     node, _ = wait_for("toggle suara", contains="Suara notifikasi")
     tap_node(node)
@@ -1881,8 +1883,7 @@ def main():
           f"bar atas Akun 1 node={'ada' if top else 'pindah'}",
           flush=True)
     # --- Room & broadcast: halaman full-screen, Save terlihat ---
-    open_settings()
-    open_settings_row("Room & broadcast (chat room + kirim ke semua akun)")
+    tap_tab("Room")
     node, _ = wait_for("tombol Simpan room", contains="Simpan")
     assert node.get("clickable") == "true"
     xml = dump_ui()
@@ -1920,7 +1921,7 @@ def main():
           "(tes koneksi/buat/gabung)", flush=True)
     adb("shell", "input", "keyevent", "4")  # Back menutup halaman
     time.sleep(1.5)
-    assert settings_open(), "Back dari Room harus kembali ke Setelan"
+    assert chat_open(), "Back dari Room harus kembali ke Chat"
     print("[ok] Room & broadcast full-screen + Simpan + Back",
           flush=True)
 
