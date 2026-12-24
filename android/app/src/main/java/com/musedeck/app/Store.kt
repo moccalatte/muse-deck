@@ -502,7 +502,7 @@ class Store(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_NOTIFY_SOUND, value).apply()
 
     /**
-     * Notifikasi radar agent: selesai / diduga macet / menunggu
+     * Notifikasi radar agent: selesai / senyap lama / menunggu
      * persetujuan. Bawaan menyala (tetap butuh izin notifikasi
      * Android); ketuk notifikasi hanya membuka akunnya —
      * persetujuan tidak pernah bisa diklik dari notifikasi.

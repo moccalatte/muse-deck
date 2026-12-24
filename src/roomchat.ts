@@ -2596,6 +2596,7 @@ export function initRoomchat(
     persistDmStore();
     replyTo = null;
     field.value = drafts.get(draftKey(entry, channelOf(entry))) ?? "";
+    fitComposer();
     markRoomRead(entry);
     renderChannelMessages(entry);
     renderChannelBar();
@@ -2639,10 +2640,19 @@ export function initRoomchat(
         ($("room-input") as HTMLTextAreaElement).focus();
       }
     });
+  // Composer starts one line tall (room height belongs to the
+  // messages) and grows with the draft, capped by CSS max-height
+  // with its own scroll past that.
+  function fitComposer() {
+    const field = $("room-input") as HTMLTextAreaElement;
+    field.style.height = "auto";
+    field.style.height = `${field.scrollHeight + 2}px`;
+  }
   // Draft follows the channel being typed in, continuously, so a
   // room switch mid-draft cannot carry text across either.
   ($("room-input") as HTMLTextAreaElement)
     .addEventListener("input", (ev) => {
+      fitComposer();
       const entry = active();
       if (entry) {
         drafts.set(draftKey(entry, channelOf(entry)),
@@ -3375,6 +3385,7 @@ export function initRoomchat(
     $("room-members").textContent = "";
     ($("room-input") as HTMLTextAreaElement).value = entry
       ? drafts.get(draftKey(entry, ch)) ?? "" : "";
+    fitComposer();
     renderChannelBar();
   }
 
@@ -5223,6 +5234,7 @@ export function initRoomchat(
               channelOf(entry).kind === "room" &&
               field.value.trim() === caption) {
             field.value = "";
+            fitComposer();
           }
         }
         if (attachments.length) renderAttachments();
@@ -5310,7 +5322,7 @@ export function initRoomchat(
       if (active() === entry &&
           draftKey(entry, channelOf(entry)) === draftKey(entry, ch)) {
         if (replyTo?.id === sentReplyId) replyTo = null;
-        if (field.value.trim() === body) field.value = "";
+        if (field.value.trim() === body) { field.value = ""; fitComposer(); }
       }
       status("");
       await poll(true);
@@ -5605,7 +5617,10 @@ export function initRoomchat(
     exportBar.appendChild(btn);
   }
   if (chatCard) {
-    chatCard.insertBefore(exportBar, $("room-messages"));
+    // Export/import sit in the chat head beside the title: as
+    // their own row above the messages they ate a full line of
+    // the room's height (Dre screenshot 2026-12-24, cramped).
+    chatCard.querySelector(".room-chat-head")?.appendChild(exportBar);
     chatCard.insertBefore(importPreview, $("room-messages"));
     chatCard.appendChild(importInput);
   }
@@ -5932,6 +5947,7 @@ export function initRoomchat(
     const field = $("room-input") as HTMLTextAreaElement;
     field.value = field.value.trim()
       ? `${field.value.trimEnd()}\n${sc.text[lang]}` : sc.text[lang];
+    fitComposer();
     field.focus();
     const bracket = field.value.indexOf("[");
     if (bracket >= 0) {

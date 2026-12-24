@@ -146,11 +146,13 @@ export function radarSuggestion(
   if (current !== "") return null;
   switch (radarKind) {
     case "working":
+    case "stuck":
+      // "stuck" is the quiet state: page unchanged for 30+ min,
+      // usually a long task still running — never suggest the
+      // manual stuck status from silence alone.
       return "running";
     case "done":
       return "done";
-    case "stuck":
-      return "stuck";
     default:
       return null;
   }

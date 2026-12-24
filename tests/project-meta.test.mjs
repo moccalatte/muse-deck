@@ -91,7 +91,7 @@ ok("unknown status normalizes to unset");
 // --- radar suggests, never decides ---
 assert.equal(radarSuggestion("working", ""), "running");
 assert.equal(radarSuggestion("done", ""), "done");
-assert.equal(radarSuggestion("stuck", ""), "stuck");
+assert.equal(radarSuggestion("stuck", ""), "running");
 assert.equal(radarSuggestion("waiting-approval", ""), null);
 assert.equal(radarSuggestion(null, ""), null);
 assert.equal(radarSuggestion("working", "done"), null);

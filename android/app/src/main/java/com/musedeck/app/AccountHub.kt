@@ -14,7 +14,7 @@ package com.musedeck.app
  * sebagai angka (bukan isinya) untuk mendeteksi kemajuan. Tidak
  * ada isi chat, token, atau kuota yang dibaca/ditampilkan —
  * tidak ada jalur resmi untuk angka kuota, dan mengarangnya
- * adalah kebohongan UI. "Diduga macet" memang dugaan: agent
+ * adalah kebohongan UI. "Senyap lama" memang dugaan: agent
  * bekerja lama tanpa perubahan halaman sama sekali.
  *
  * Persetujuan (approval) TIDAK PERNAH bisa diklik dari hub/inbox:
@@ -70,10 +70,13 @@ enum class AgentStatus {
     SLEEPING
 }
 
-/** Butuh keputusan pengguna sekarang (isi decision inbox). */
+/**
+ * Butuh keputusan pengguna sekarang (isi decision inbox).
+ * Senyap lama BUKAN keputusan: biasanya tugas panjang, dan
+ * memasukkannya ke inbox bikin false alarm (Dre 2026-12-24).
+ */
 fun AgentStatus.needsDecision(): Boolean =
-    this == AgentStatus.WAITING_APPROVAL ||
-        this == AgentStatus.STUCK_SUSPECTED
+    this == AgentStatus.WAITING_APPROVAL
 
 /** Potret ringan satu akun untuk hub (tanpa WebView, tanpa rahasia). */
 data class HubAccount(
@@ -116,8 +119,8 @@ fun hubSummary(accounts: List<HubAccount>): HubSummary = HubSummary(
 /** Peringkat urutan STATUS: yang butuh manusia paling atas. */
 private fun statusRank(status: AgentStatus): Int = when (status) {
     AgentStatus.WAITING_APPROVAL -> 0
-    AgentStatus.STUCK_SUSPECTED -> 1
-    AgentStatus.WORKING -> 2
+    AgentStatus.WORKING -> 1
+    AgentStatus.STUCK_SUSPECTED -> 2
     AgentStatus.DONE -> 3
     AgentStatus.IDLE -> 4
     AgentStatus.UNKNOWN -> 5
@@ -262,8 +265,9 @@ data class AgentSignals(
 /** Peristiwa transisi status yang layak masuk log + notifikasi. */
 enum class AgentEvent { DONE, WAITING_APPROVAL, STUCK_SUSPECTED }
 
-/** Bekerja tanpa perubahan halaman selama ini = diduga macet. */
-const val STUCK_AFTER_MS = 10L * 60L * 1000L
+/** Bekerja tanpa perubahan halaman selama ini = senyap lama
+ *  (biasanya tugas panjang). 10 menit false alarm. */
+const val STUCK_AFTER_MS = 30L * 60L * 1000L
 
 /**
  * Mesin status radar per akun. Status DONE bertahan sampai

@@ -2479,10 +2479,10 @@ class MainActivity : AppCompatActivity() {
         val bellButton = navButton(
             "🔔",
             s(
-                "Kotak keputusan: akun yang menunggu persetujuan " +
-                    "atau diduga macet.",
-                "Decision inbox: accounts waiting for approval " +
-                    "or possibly stuck."
+                "Kotak keputusan: akun yang menunggu " +
+                    "persetujuanmu.",
+                "Decision inbox: accounts waiting for your " +
+                    "approval."
             )
         ) { openHub(HubFilter.NEEDS_DECISION) }
         bellButton.layoutParams = FrameLayout.LayoutParams(
@@ -6046,8 +6046,8 @@ class MainActivity : AppCompatActivity() {
             if (dmPeer == null) content.addView(
                 wrapLabel(
                     s(
-                        "Mulai dari skenario (mengisi kotak, tidak langsung kirim):",
-                        "Start with a scenario (fills the box, does not send):"
+                        "Skenario (isi kotak):",
+                        "Scenario (fills box):"
                     )
                 )
             )
@@ -12603,7 +12603,8 @@ class MainActivity : AppCompatActivity() {
                 "Selesai — belum dilihat", "Done — not seen yet"
             )
             AgentStatus.STUCK_SUSPECTED -> s(
-                "Diduga macet", "May be stuck"
+                "Senyap 30+ mnt — bisa tugas panjang",
+                "Quiet 30+ min — may be a long task"
             )
             AgentStatus.WAITING_APPROVAL -> s(
                 "Menunggu persetujuanmu", "Waiting for your approval"
@@ -15348,7 +15349,7 @@ class MainActivity : AppCompatActivity() {
                 "menunggu persetujuan", "waiting for approval"
             )
             ActivityKind.STUCK_SUSPECTED -> s(
-                "diduga macet", "may be stuck"
+                "senyap lama", "quiet a while"
             )
             ActivityKind.SLEPT -> s("ditidurkan", "slept")
             ActivityKind.WOKEN -> s("dibangunkan", "woken")
@@ -17342,8 +17343,9 @@ class MainActivity : AppCompatActivity() {
             ),
             s(
                 "Titik warna di tiap baris: biru agent bekerja, " +
-                    "hijau selesai belum dilihat, oranye diduga " +
-                    "macet, merah menunggu persetujuanmu. Chip " +
+                    "hijau selesai belum dilihat, oranye senyap " +
+                    "lama (biasanya tugas panjang), merah " +
+                    "menunggu persetujuanmu. Chip " +
                     "\"Perlu keputusan\" dan lonceng 🔔 " +
                     "mengumpulkan akun yang butuh kamu; ketuk " +
                     "akun untuk melompat ke halamannya. " +
@@ -17351,7 +17353,8 @@ class MainActivity : AppCompatActivity() {
                     "Muse akun itu — tidak pernah dari daftar ini.",
                 "The colored dot on each row: blue agent " +
                     "working, green done and unseen, orange " +
-                    "possibly stuck, red waiting for your " +
+                    "quiet a long while (usually a long task), " +
+                    "red waiting for your " +
                     "approval. The \"Needs decision\" chip and " +
                     "the 🔔 bell collect accounts that need you; " +
                     "tap an account to jump to its page. Approval " +

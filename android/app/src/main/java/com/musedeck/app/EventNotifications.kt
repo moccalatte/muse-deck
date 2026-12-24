@@ -210,7 +210,7 @@ object EventNotifications {
     }
 
     /**
-     * Radar agent: selesai / diduga macet / menunggu persetujuan.
+     * Radar agent: selesai / senyap lama / menunggu persetujuan.
      * Ketuk notifikasi hanya membuka akun itu di Muse Deck.
      * Persetujuan TIDAK PERNAH bisa diklik dari notifikasi —
      * keputusan tetap di halaman Muse akun tersebut.
@@ -236,9 +236,9 @@ object EventNotifications {
                 "$accountName is waiting for your approval"
             }
             AgentEvent.STUCK_SUSPECTED -> if (id) {
-                "$accountName diduga macet"
+                "$accountName senyap lama"
             } else {
-                "$accountName may be stuck"
+                "$accountName has been quiet a while"
             }
         }
         val body = when (event) {
@@ -259,11 +259,12 @@ object EventNotifications {
                     "can only be tapped on that page itself."
             }
             AgentEvent.STUCK_SUSPECTED -> if (id) {
-                "Agent bekerja lama tanpa perubahan halaman. " +
-                    "Ketuk untuk memeriksa akunnya."
+                "Agent bekerja lama tanpa perubahan halaman — " +
+                    "biasanya tugas panjang. Ketuk untuk memeriksa."
             } else {
                 "The agent has been working a long time with " +
-                    "no page change. Tap to check the account."
+                    "no page change — usually a long task. " +
+                    "Tap to check the account."
             }
         }
         val intent = Intent(context, MainActivity::class.java).apply {

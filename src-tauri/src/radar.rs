@@ -17,7 +17,7 @@
 //!
 //! Detection is heuristic — muse.ai exposes no status API — so
 //! the shell labels it as an estimate. "Stuck" is derived in Rust:
-//! working with no page change for over 10 minutes. The script
+//! working with no page change for over 30 minutes. The script
 //! heartbeats once a minute while working, reporting whether the
 //! DOM changed since the previous heartbeat.
 
@@ -29,8 +29,12 @@ use tauri::Url;
 /// `on_navigation` and never actually loaded.
 pub const SIGNAL_PREFIX: &str = "/__muse-deck-agent/";
 
-/// Working with no page change for longer than this is "stuck".
-pub const STUCK_AFTER_SECS: u64 = 600;
+/// Working with no page change for longer than this is the
+/// quiet state (serialised "stuck" for contract compatibility,
+/// labelled "quiet — may be a long task" in the shell). Ten
+/// minutes false-alarmed on ordinary long tasks (subagent/tool
+/// runs are silent on the page); thirty is the honest floor.
+pub const STUCK_AFTER_SECS: u64 = 1800;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -908,31 +912,31 @@ mod tests {
     }
 
     #[test]
-    fn stuck_after_ten_quiet_minutes() {
+    fn quiet_after_thirty_quiet_minutes() {
         let mut tracker = Tracker::default();
         tracker.apply("a1", PageSignal::Working, 1_000);
         // Quiet heartbeats do not move the last-change clock.
-        tracker.apply("a1", PageSignal::WorkingQuiet, 1_300);
-        tracker.apply("a1", PageSignal::WorkingQuiet, 1_590);
+        tracker.apply("a1", PageSignal::WorkingQuiet, 2_000);
+        tracker.apply("a1", PageSignal::WorkingQuiet, 2_790);
         assert_eq!(
-            tracker.view("a1", 1_600).0,
+            tracker.view("a1", 2_800).0,
             AgentStatus::Working,
-            "exactly 10 minutes is not stuck yet"
+            "exactly 30 minutes is not quiet yet"
         );
-        assert_eq!(tracker.view("a1", 1_601), (AgentStatus::Stuck, Some(1_600)));
+        assert_eq!(tracker.view("a1", 2_801), (AgentStatus::Stuck, Some(2_800)));
         // The monitor pushes once at the crossing, not every tick.
-        assert!(tracker.take_newly_stuck(1_601));
-        assert!(!tracker.take_newly_stuck(1_700));
+        assert!(tracker.take_newly_stuck(2_801));
+        assert!(!tracker.take_newly_stuck(2_900));
         // Page changes again: back to working, since preserved.
-        assert!(tracker.apply("a1", PageSignal::Working, 1_800));
+        assert!(tracker.apply("a1", PageSignal::Working, 3_000));
         assert_eq!(
-            tracker.view("a1", 1_800),
+            tracker.view("a1", 3_000),
             (AgentStatus::Working, Some(1_000))
         );
         // A long streaming run with regular change never goes stuck.
-        for t in (2_400..=20_000).step_by(600) {
+        for t in (3_600..=30_000).step_by(1_800) {
             tracker.apply("a1", PageSignal::Working, t);
-            assert_eq!(tracker.view("a1", t + 599).0, AgentStatus::Working);
+            assert_eq!(tracker.view("a1", t + 1_799).0, AgentStatus::Working);
         }
     }
 

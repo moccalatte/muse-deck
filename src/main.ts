@@ -452,25 +452,22 @@ function agentStatusLabel(kind: AgentStatusKind): string {
         : t("agentWaitingApproval");
 }
 
-/** Accounts that need the user: waiting for approval, or possibly
- *  stuck (a guess). The inbox only navigates — it never approves. */
+/** Accounts that need the user: waiting for approval only. A
+ *  quiet page is usually a long task, not a decision — putting
+ *  it here false-alarmed (Dre 2026-12-24). The inbox only
+ *  navigates — it never approves. */
 function decisionAccounts(snap: Snapshot): Array<{ account: Account; info: AgentStatusInfo }> {
   const out: Array<{ account: Account; info: AgentStatusInfo }> = [];
   for (const account of snap.accounts) {
     const info = agentStatusFor(snap, account);
-    if (info && (info.kind === "waiting-approval" || info.kind === "stuck")) {
+    if (info && info.kind === "waiting-approval") {
       out.push({ account, info });
     }
   }
-  // Waiting-for-approval first, then oldest first.
-  out.sort((a, b) => {
-    const rank = (k: AgentStatusKind) => (k === "waiting-approval" ? 0 : 1);
-    return (
-      rank(a.info.kind) - rank(b.info.kind) ||
-      (a.info.since ?? 0) - (b.info.since ?? 0) ||
-      a.account.name.localeCompare(b.account.name)
-    );
-  });
+  // Oldest wait first.
+  out.sort((a, b) =>
+    (a.info.since ?? 0) - (b.info.since ?? 0) ||
+    a.account.name.localeCompare(b.account.name));
   return out;
 }
 
@@ -2763,10 +2760,10 @@ function folderNameOf(snap: Snapshot, account: Account): string | null {
 }
 
 /** Folder badge: the most urgent radar state inside wins
- *  (waiting > stuck > working > done). */
+ *  (waiting > working > quiet > done; quiet is not urgent). */
 function folderAggregate(snap: Snapshot, folderId: string): AgentStatusKind | null {
   const rank: Record<AgentStatusKind, number> = {
-    "waiting-approval": 0, stuck: 1, working: 2, done: 3,
+    "waiting-approval": 0, working: 1, stuck: 2, done: 3,
   };
   let best: AgentStatusKind | null = null;
   for (const account of snap.accounts) {
@@ -4430,7 +4427,7 @@ function renderProjectsPage(snap: Snapshot) {
 }
 
 // ------------------------------------------------- decision inbox
-// Lists accounts waiting for approval / possibly stuck. Tapping
+// Lists accounts waiting for approval. Tapping
 // one opens that account; approvals are NEVER executed here.
 
 let lastInboxSig = "";

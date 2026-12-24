@@ -581,8 +581,10 @@
 
         <section class="room-chat-card" aria-labelledby="room-chat-title">
           <div class="room-chat-head">
-            <h3 id="room-chat-title"><span class="room-step-num">5</span> <span id="room-chat-title-text" data-i18n="roomStepChat">Room chat</span></h3>
-            <p id="room-members" class="room-members" aria-live="polite"></p>
+            <div class="room-chat-head-main">
+              <h3 id="room-chat-title"><span class="room-step-num">5</span> <span id="room-chat-title-text" data-i18n="roomStepChat">Room chat</span></h3>
+              <p id="room-members" class="room-members" aria-live="polite"></p>
+            </div>
           </div>
           <div id="room-channel-bar" class="room-channel-bar" role="group" aria-label="Room / DM"></div>
           <div id="room-messages" class="room-messages" aria-live="polite"></div>
@@ -606,7 +608,7 @@
           <div class="room-composer">
             <button id="room-attach" class="btn btn-secondary" type="button" data-i18n="roomAttach">📎 Attach file</button>
             <input id="room-attach-input" type="file" class="hidden">
-            <textarea id="room-input" rows="2" data-i18n-placeholder="roomInputPlaceholder" placeholder="Message the room… (Enter to send, Shift+Enter for a new line)"></textarea>
+            <textarea id="room-input" rows="1" data-i18n-placeholder="roomInputPlaceholder" placeholder="Message the room… (Enter to send, Shift+Enter for a new line)"></textarea>
             <button id="room-send" class="btn btn-primary" type="button" data-i18n="roomSend">Send to room</button>
           </div>
           <p class="note room-attach-hint" data-i18n="roomAttachHint">Each file max 25 MB (images 8 MB). Bigger file? Ask the agent to put it in a new side chat in its own account and post the side-chat link card here, or put it in Drive and send the link instead. Only room members can see attachments.</p>

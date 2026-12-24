@@ -145,7 +145,8 @@ fun radarSuggestion(
     return when (radar) {
         AgentStatus.WORKING -> "running"
         AgentStatus.DONE -> "done"
-        AgentStatus.STUCK_SUSPECTED -> "stuck"
+        // Senyap lama = masih bekerja (tugas panjang), bukan macet.
+        AgentStatus.STUCK_SUSPECTED -> "running"
         else -> null
     }
 }
@@ -287,15 +288,15 @@ fun sanitizeOrganize(
 
 /**
  * Badge radar folder: status paling mendesak di dalamnya menang
- * (menunggu > diduga macet > bekerja > selesai).
+ * (menunggu > bekerja > senyap lama > selesai).
  */
 fun folderAggregateStatus(
     statuses: List<AgentStatus>
 ): AgentStatus? {
     val rank = mapOf(
         AgentStatus.WAITING_APPROVAL to 0,
-        AgentStatus.STUCK_SUSPECTED to 1,
-        AgentStatus.WORKING to 2,
+        AgentStatus.WORKING to 1,
+        AgentStatus.STUCK_SUSPECTED to 2,
         AgentStatus.DONE to 3
     )
     return statuses.filter { it in rank }
