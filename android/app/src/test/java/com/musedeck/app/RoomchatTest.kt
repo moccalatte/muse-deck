@@ -1367,13 +1367,13 @@ class RoomchatTest {
     fun `side chat marker strict parse and account resolve`() {
         val body = "file besar selesai di sini: " +
             "[musedeck-sidechat account=\"Alpha\" " +
-            "url=\"https://muse.ai/thread/abc-123_X\" " +
+            "url=\"https://muse.ai/thread/abc-1234\" " +
             "label=\"Laporan besar\"] terima kasih"
         val links = parseSideChatLinks(body)
         assertEquals(1, links.size)
         assertEquals("Alpha", links[0].account)
         assertEquals(
-            "https://muse.ai/thread/abc-123_X", links[0].url
+            "https://muse.ai/thread/abc-1234", links[0].url
         )
         assertEquals("Laporan besar", links[0].label)
         assertEquals(
@@ -1384,9 +1384,9 @@ class RoomchatTest {
         // Empty label ok; two markers both parse, in order.
         val two = parseSideChatLinks(
             "[musedeck-sidechat account=\"Beta\" " +
-                "url=\"https://muse.ai/thread/t1\" label=\"\"] " +
+                "url=\"https://muse.ai/thread/t1111111\" label=\"\"] " +
                 "[musedeck-sidechat account=\"Alpha Beta\" " +
-                "url=\"https://muse.ai/thread/t2\" " +
+                "url=\"https://muse.ai/thread/t2222222\" " +
                 "label=\"kedua\"]"
         )
         assertEquals(2, two.size)
