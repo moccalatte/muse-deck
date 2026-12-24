@@ -115,8 +115,11 @@ pub fn external_target(url: &Url) -> Option<String> {
 fn is_private_or_loopback_host(host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     // host_str() brackets IPv6 literals: "[::1]".
-    let host = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'))
-        .unwrap_or(&host).to_string();
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(&host)
+        .to_string();
     if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") {
         return true;
     }
@@ -132,8 +135,10 @@ fn is_private_or_loopback_host(host: &str) -> bool {
                         v6.is_unique_local()
                             || v6.is_unicast_link_local()
                             || v6.to_ipv4_mapped().is_some_and(|v4| {
-                                v4.is_loopback() || v4.is_private()
-                                    || v4.is_link_local() || v4.is_unspecified()
+                                v4.is_loopback()
+                                    || v4.is_private()
+                                    || v4.is_link_local()
+                                    || v4.is_unspecified()
                             })
                     }
                 }

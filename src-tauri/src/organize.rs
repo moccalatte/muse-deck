@@ -611,8 +611,7 @@ pub fn capture_candidate(raw: &str, baseline: &[String], allow_loopback: bool) -
     }
     // Two segments alone is not a chat: /foo/bar section pages
     // must not be filed. Known chat spellings, or one long id.
-    let chat_shaped = (segments.len() == 2
-        && matches!(first.as_str(), "chat" | "c" | "thread"))
+    let chat_shaped = (segments.len() == 2 && matches!(first.as_str(), "chat" | "c" | "thread"))
         || (segments.len() == 1
             && first.len() >= 12
             && first
