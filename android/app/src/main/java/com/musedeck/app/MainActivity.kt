@@ -2773,7 +2773,7 @@ class MainActivity : AppCompatActivity() {
     private fun refreshFiles() {
         val content = filesContent ?: return
         content.removeAllViews()
-        content.addView(fullButton(s("← Kembali", "← Back")) {
+        content.addView(menuRow(s("← Kembali", "← Back")) {
             showTab(DeckTab.SETTINGS)
         })
         content.addView(pageTitle(s("Unduhan & folder", "Downloads & folder")))
