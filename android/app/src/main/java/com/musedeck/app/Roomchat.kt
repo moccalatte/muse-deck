@@ -456,7 +456,7 @@ fun roleFromPresence(
  * online with an empty note, so online alone must never read
  * as "can reply"; a stale "listening" note offline is offline.
  */
-enum class MemberPresence { READY, POLLING, LISTENING, ONLINE, OFFLINE }
+enum class MemberPresence { READY, POLLING, LISTENING, STALLED, ONLINE, OFFLINE }
 
 /** Scheduled pollers check every ~15 min; server online lasts
  * 90 s, so a polling note seen within 20 min is still polling.
@@ -497,6 +497,7 @@ fun memberPresence(
         note?.trim() == "ready" -> MemberPresence.READY
         note?.trim() == "polling" -> MemberPresence.POLLING
         note?.trim() == "listening" -> MemberPresence.LISTENING
+        note?.trim() == "stalled" -> MemberPresence.STALLED
         else -> MemberPresence.ONLINE
     }
 }
@@ -570,6 +571,7 @@ fun memberPresenceMark(presence: MemberPresence): String =
         MemberPresence.READY -> "●"
         MemberPresence.POLLING -> "◔"
         MemberPresence.LISTENING -> "◑"
+        MemberPresence.STALLED -> "◍"
         MemberPresence.ONLINE -> "◐"
         MemberPresence.OFFLINE -> "○"
     }
@@ -1017,11 +1019,18 @@ const val WORK_ROLE_MAX = 40
  * same way the server rejects them, so a saved role can
  * never bounce off the RPC for length alone.
  */
-fun normalizeWorkRole(raw: String?): String =
-    raw.orEmpty()
-        .replace(Regex("[\\u0000-\\u001F\\u007F]"), " ")
+fun normalizeWorkRole(raw: String?): String {
+    val clean = raw.orEmpty()
+        .replace(
+            Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F" +
+                "\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]"), " ")
         .replace(Regex("\\s+"), " ")
-        .trim().take(WORK_ROLE_MAX).trim()
+        .trim()
+    // Code points, not UTF-16 units: never split a surrogate pair.
+    val end = clean.offsetByCodePoints(
+        0, minOf(WORK_ROLE_MAX, clean.codePointCount(0, clean.length)))
+    return clean.substring(0, end).trim()
+}
 
 private fun permissionFlag(obj: JSONObject?, key: String): Boolean {
     if (obj == null || !obj.has(key) || obj.isNull(key)) return true
@@ -1349,7 +1358,7 @@ data class SideChatLink(
 
 private val SIDE_CHAT_MARKER = Regex(
     """\[musedeck-sidechat account="([^"\r\n]{1,64})" """ +
-        """url="([^"\r\n]+)" label="([^"\r\n]{0,120})"\]"""
+        """url="([^"\r\n]+)" label="([^"\r\n]{1,120})"\]"""
 )
 
 private val SIDE_CHAT_URL = Regex(
@@ -1380,10 +1389,21 @@ fun parseSideChatLinks(body: String): List<SideChatLink> {
         ) {
             continue
         }
-        if (label.any { it.isISOControl() }) continue
+        if (label.isBlank() || label.any {
+                it.isISOControl() || it in '\u200B'..'\u200F' ||
+                    it in '\u202A'..'\u202E' ||
+                    it in '\u2066'..'\u2069' || it == '\uFEFF'
+            }) continue
+        if (account.any {
+                it in '\u200B'..'\u200F' ||
+                    it in '\u202A'..'\u202E' ||
+                    it in '\u2066'..'\u2069' || it == '\uFEFF'
+            }) continue
         if (!SIDE_CHAT_URL.matches(url)) continue
         val threadId = url.substringAfterLast('/')
-        if (threadId.equals("new", ignoreCase = true)) continue
+        if (threadId.equals("new", ignoreCase = true) ||
+            threadId.equals("main", ignoreCase = true)) continue
+        if (out.size >= 3) break
         out.add(
             SideChatLink(
                 account = account,

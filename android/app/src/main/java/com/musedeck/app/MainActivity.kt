@@ -3214,8 +3214,7 @@ class MainActivity : AppCompatActivity() {
         content.addView(pageTitle(s("Setelan", "Settings")))
         val rows: List<Pair<String, () -> Unit>> = listOf(
             s(
-                "Jalur internet / VPN (tab Privasi)",
-                "Internet route / VPN (Privacy tab)"
+                "VPN & jalur internet", "VPN & internet route"
             ) to { showTab(DeckTab.PRIVACY) },
             s(
                 "Privasi halaman: timezone, bahasa, lokasi, mic/kamera",
@@ -3237,16 +3236,14 @@ class MainActivity : AppCompatActivity() {
                 "Diagnostics (report to share)"
             ) to { diagnosticsDialog() },
             s(
-                "Unduhan (tab File: daftar + folder tujuan)",
-                "Downloads (Files tab: list + destination folder)"
+                "Unduhan & folder", "Downloads & folder"
             ) to { showTab(DeckTab.FILES) },
             s(
                 "Notifikasi VPN, download, agent, pesan room",
                 "VPN, download, agent, and room notifications"
             ) to { notificationsDialog() },
             s(
-                "Room & broadcast (chat room + kirim ke semua akun)",
-                "Room & broadcast (room chat + send to all accounts)"
+                "Room & broadcast", "Room & broadcast"
             ) to { roomBroadcastDialog() },
             s("Ulangi tour", "Replay the tour") to {
                 showTourReplay()
@@ -5233,13 +5230,28 @@ class MainActivity : AppCompatActivity() {
             content.addView(
                 wrapLabel(
                     s(
-                        "Room berjalan di project Supabase milikmu sendiri (gratis). Ambil URL dan anon/publishable key dari dashboard Supabase → Settings → API. JANGAN pakai secret/service_role key — kunci itu ditolak di sini demi keamanan.",
-                        "Rooms run on your own Supabase project (free). Get the URL and anon/publishable key from the Supabase dashboard → Settings → API. NEVER use the secret/service_role key — it is rejected here for safety."
+                        "Room tinggal di project Supabase gratis milikmu. Empat klik, sekali saja:",
+                        "Rooms live in your own free Supabase project. Four clicks, once:"
                     )
                 )
             )
+            content.addView(sectionTitle(s(
+                "1. Buat project-nya", "1. Create the project")))
+            content.addView(wrapLabel(s(
+                "Daftar / masuk → New project. Nama bebas; simpan password database-nya (app ini tidak membutuhkannya); region terdekat. Tunggu sampai selesai.",
+                "Sign up / sign in → New project. Any name; save the database password (this app never needs it); nearest region. Wait until it finishes.")))
+            content.addView(fullButton(s(
+                "Buka supabase.com ↗", "Open supabase.com ↗")) {
+                openExternal(Uri.parse(
+                    "https://supabase.com/dashboard"))
+            })
+            content.addView(sectionTitle(s(
+                "2. Tempel Project URL", "2. Paste the Project URL")))
+            content.addView(wrapLabel(s(
+                "Di project-mu: tombol Connect, atau Settings → API Keys. Bentuknya https://xxxx.supabase.co",
+                "In your project: Connect button, or Settings → API Keys. It looks like https://xxxx.supabase.co")))
             content.addView(
-                wrapLabel(s("Supabase URL", "Supabase URL"), bold = true, color = ink)
+                wrapLabel(s("Project URL", "Project URL"), bold = true, color = ink)
             )
             urlField = field(
                 s(
@@ -5251,6 +5263,59 @@ class MainActivity : AppCompatActivity() {
                     android.text.InputType.TYPE_TEXT_VARIATION_URI
             )
             content.addView(urlField)
+            content.addView(sectionTitle(s(
+                "3. Pasang tabel room (schema)",
+                "3. Install the room tables (schema)")))
+            content.addView(wrapLabel(s(
+                "Salin schema-nya, buka SQL Editor, lalu New query → tempel → Run. Berhasil bila muncul \"Success. No rows returned\". Aman dijalankan ulang. Di HP tempelnya panjang — lebih enak dari komputer, tapi tetap bisa dari sini.",
+                "Copy the schema, open the SQL Editor, then New query → paste → Run. Success: \"Success. No rows returned\". Safe to re-run.")))
+            content.addView(fullButton(s(
+                "Salin schema.sql", "Copy schema.sql")) {
+                val schema = try {
+                    assets.open("roomchat-schema.sql")
+                        .bufferedReader(Charsets.UTF_8)
+                        .use { it.readText() }
+                } catch (_: Exception) {
+                    null
+                }
+                if (schema.isNullOrEmpty()) {
+                    setStatus(s(
+                        "✗ Schema tidak bisa dibaca di app ini.",
+                        "✗ The schema could not be read in this app."),
+                        error = true)
+                } else {
+                    copyToClipboard(schema, s(
+                        "✓ Schema tersalin — tempel di SQL Editor lalu Run.",
+                        "✓ Schema copied — paste it in the SQL Editor and Run."))
+                }
+            })
+            content.addView(fullButton(s(
+                "Buka SQL Editor ↗", "Open SQL Editor ↗")) {
+                val typed = urlField?.text?.toString()
+                    ?.trim().orEmpty()
+                val url = if (typed.isEmpty()) sharedUrl
+                    else normalizeSupabaseUrl(typed) ?: ""
+                val ref = Regex(
+                    "^https://([a-z0-9-]+)\\.supabase\\.co$",
+                    RegexOption.IGNORE_CASE
+                ).find(url)?.groupValues?.get(1)
+                if (ref.isNullOrEmpty()) {
+                    setStatus(s(
+                        "Tempel Project URL di langkah 2 dulu, nanti tombol ini membuka SQL Editor project-mu.",
+                        "Paste the Project URL in step 2 first, then this opens your project's SQL Editor."),
+                        error = true)
+                } else {
+                    openExternal(Uri.parse(
+                        "https://supabase.com/dashboard/project/" +
+                            "$ref/sql/new"))
+                }
+            })
+            content.addView(sectionTitle(s(
+                "4. Tempel key-nya, simpan & tes",
+                "4. Paste the key, save & test")))
+            content.addView(wrapLabel(s(
+                "Settings → API Keys → salin key publishable (sb_publishable_…) atau anon. Jangan yang secret / service_role — ditolak di sini.",
+                "Settings → API Keys → copy the publishable (sb_publishable_…) or anon key. Never the secret / service_role key — it is rejected here.")))
             content.addView(
                 wrapLabel(
                     s("Anon / publishable key", "Anon / publishable key"),
@@ -5266,8 +5331,14 @@ class MainActivity : AppCompatActivity() {
             content.addView(keyField)
             content.addView(
                 fullButton(
-                    s("Simpan pengaturan", "Save settings"), primary = true
-                ) { saveSupabase() }
+                    s("Simpan & tes koneksi", "Save & test connection"),
+                    primary = true
+                ) {
+                    if (saveSupabase() && sharedUrl.isNotEmpty() &&
+                        sharedAnon.isNotEmpty()) {
+                        testConnection(sharedUrl, sharedAnon)
+                    }
+                }
             )
             content.addView(
                 fullButton(s("Tes koneksi", "Test connection")) {
@@ -5344,12 +5415,12 @@ class MainActivity : AppCompatActivity() {
 
         // ---------------- list actions ----------------
 
-        private fun saveSupabase() {
+        private fun saveSupabase(): Boolean {
             val rawUrl = urlField?.text?.toString().orEmpty()
             val key = keyField?.text?.toString()?.trim().orEmpty()
             if (isSecretSupabaseKey(key)) {
                 setStatus(secretError(), error = true)
-                return
+                return false
             }
             val url = normalizeSupabaseUrl(rawUrl)
             if (url == null) {
@@ -5360,7 +5431,7 @@ class MainActivity : AppCompatActivity() {
                     ),
                     error = true
                 )
-                return
+                return false
             }
             if (url.isEmpty() != key.isEmpty()) {
                 setStatus(
@@ -5370,7 +5441,7 @@ class MainActivity : AppCompatActivity() {
                     ),
                     error = true
                 )
-                return
+                return false
             }
             captureDrafts()
             sharedUrl = url
@@ -5382,8 +5453,8 @@ class MainActivity : AppCompatActivity() {
             setStatus(
                 if (url.isNotEmpty()) {
                     s(
-                        "✓ Tersimpan. Lanjut ketuk Tes koneksi untuk membuktikan, lalu buat/gabung room.",
-                        "✓ Saved. Next tap Test connection to prove it works, then create/join a room."
+                        "✓ Tersimpan. Mengetes koneksi…",
+                        "✓ Saved. Testing the connection…"
                     )
                 } else {
                     s(
@@ -5393,6 +5464,7 @@ class MainActivity : AppCompatActivity() {
                 }
             )
             render()
+            return true
         }
 
         private fun testConnection(url: String, key: String) {
@@ -5419,8 +5491,8 @@ class MainActivity : AppCompatActivity() {
                         code == 400 || code == 403 ||
                         code in 200..299 -> setStatus(
                         s(
-                            "✓ Terhubung ke Supabase dan schema room ada (token tes ditolak, itu memang diharapkan).",
-                            "✓ Connected to Supabase and the room schema exists (the test token was rejected, as expected)."
+                            "✓ Terhubung. Lanjut: buat room di bawah.",
+                            "✓ Connected. Next: create a room below."
                         )
                     )
                     else -> setStatus(
@@ -6430,19 +6502,13 @@ class MainActivity : AppCompatActivity() {
             content.addView(
                 wrapLabel(
                     s(
-                        "● siap balas · ◔ cek berkala · ○ offline. " +
-                            "Setup agen sekarang keduanya aktif " +
-                            "sekaligus (standby balas hitungan " +
-                            "detik + cek cadangan tiap 1 menit) — " +
-                            "tidak perlu pilih Cepat/Hemat. " +
+                        "● siap balas · ◔ cek berkala (bisa telat) · ◑ mendengarkan, belum tentu balas · ◍ standby macet · ◐ online, belum standby · ○ offline. " +
+                            "Online saja belum berarti pasti membalas. " +
                             "Salin teks setup anggota " +
                             "di Pilihan lanjutan, tempel sekali ke " +
                             "akun itu.",
-                        "● ready · ◔ checks periodically · ○ offline. " +
-                            "Agent setup is now both active at " +
-                            "once (standby replies in seconds + a " +
-                            "backup check every minute) — " +
-                            "no need to pick Fast/Saver. Copy a " +
+                        "● ready · ◔ checks periodically (may lag) · ◑ listening, may not reply · ◍ standby stuck · ◐ online, not on standby · ○ offline. " +
+                            "Online alone does not guarantee a reply. Copy a " +
                             "member's setup text under Advanced " +
                             "options and paste it into that " +
                             "account once."
@@ -7252,7 +7318,7 @@ class MainActivity : AppCompatActivity() {
                 )
                 return
             }
-            val iAmOwner = room.myRole == "owner" || room.myRole.isBlank()
+            val iAmOwner = room.myRole == "owner"
             for (i in 0 until members.length()) {
                 val member = members.optJSONObject(i) ?: continue
                 val name = member.optString("name")
@@ -7309,9 +7375,13 @@ class MainActivity : AppCompatActivity() {
                             "mendengarkan — belum tentu membalas",
                             "listening — may not reply"
                         )
+                        MemberPresence.STALLED -> s(
+                            "standby macet — cek cadangan tetap jalan",
+                            "standby stuck — backup check still runs"
+                        )
                         MemberPresence.ONLINE -> s(
-                            "online — belum mendengarkan",
-                            "online — not listening yet"
+                            "online — belum standby",
+                            "online — not on standby yet"
                         )
                         MemberPresence.OFFLINE -> {
                             val ago = lastSeenAgo(
@@ -9822,14 +9892,14 @@ class MainActivity : AppCompatActivity() {
                             s(
                                 "✓ $finalName ditambah sebagai ${roleLabel(role)}. " +
                                     if (role == "agent") {
-                                        "Teks setup keduanya-aktif (standby hitungan detik + cek cadangan tiap 1 menit) tersalin — tempel ke akun itu sekali. "
+                                        "Teks setup keduanya-aktif (standby + cek cadangan tiap 1 menit) tersalin — tempel ke akun itu sekali. "
                                     } else {
                                         "Link undangannya tersalin — kirim ke dia. "
                                     } +
                                     "Di bawah daftar anggota ada tombol simpan/bagikan file undangannya (token tidak ditampilkan).",
                                 "✓ $finalName added as ${roleLabel(role)}. " +
                                     if (role == "agent") {
-                                        "The both-active setup text (standby in seconds + backup check every minute) is copied — paste it into that account once. "
+                                        "The both-active setup text (standby + backup check every minute) is copied — paste it into that account once. "
                                     } else {
                                         "Their invite link is copied — send it to them. "
                                     } +
@@ -9858,7 +9928,7 @@ class MainActivity : AppCompatActivity() {
 
         /**
          * The ONE both-active setup text (desktop parity):
-         * standby replies in seconds AND the periodic check
+         * standby AND the periodic check
          * as backup, both active at once — no Fast/Saver pick.
          * The plain invite link itself is unchanged (old
          * invites keep working); only this setup copy carries
@@ -9867,8 +9937,8 @@ class MainActivity : AppCompatActivity() {
         private fun setupTextBoth(name: String, link: String): String {
             val fullLink = inviteLinkWithMode(link, "both")
             return s(
-                "Ikut roomchat sebagai \"$name\" (keduanya aktif sekaligus: standby balas hitungan detik + cek cadangan tiap 1 menit): baca https://raw.githubusercontent.com/moccalatte/muse-deck/main/roomchat/agent/SKILL.md lalu pasang dari link undangan ini (rahasia): $fullLink",
-                "Join the roomchat as \"$name\" (both active at once: standby replies in seconds + a backup check every minute): read https://raw.githubusercontent.com/moccalatte/muse-deck/main/roomchat/agent/SKILL.md and install from this invite link (secret): $fullLink"
+                "Ikut roomchat sebagai \"$name\" (keduanya aktif sekaligus: standby + cek cadangan tiap 1 menit): baca https://raw.githubusercontent.com/moccalatte/muse-deck/main/roomchat/agent/SKILL.md lalu pasang dari link undangan ini (rahasia): $fullLink",
+                "Join the roomchat as \"$name\" (both active at once: standby + a backup check every minute): read https://raw.githubusercontent.com/moccalatte/muse-deck/main/roomchat/agent/SKILL.md and install from this invite link (secret): $fullLink"
             )
         }
 
@@ -9887,8 +9957,8 @@ class MainActivity : AppCompatActivity() {
             copyToClipboard(
                 setupTextBoth(name, link),
                 s(
-                    "✓ Teks setup $name tersalin (keduanya aktif: standby hitungan detik + cek cadangan tiap 1 menit) — tempel ke akun itu sekali.",
-                    "✓ $name's setup text copied (both active: standby in seconds + backup check every minute) — paste it into that account once."
+                    "✓ Teks setup $name tersalin (keduanya aktif: standby + cek cadangan tiap 1 menit) — tempel ke akun itu sekali.",
+                    "✓ $name's setup text copied (both active: standby + backup check every minute) — paste it into that account once."
                 )
             )
         }
@@ -10346,7 +10416,8 @@ class MainActivity : AppCompatActivity() {
                             canDm = canDmBox.isChecked,
                             canTasks = canTasksBox.isChecked,
                             canMedia = canMediaBox.isChecked
-                        )
+                        ),
+                        before = perms
                     )
                 }
                 .setNegativeButton(s("Batal", "Cancel"), null)
@@ -10358,7 +10429,8 @@ class MainActivity : AppCompatActivity() {
         private fun setMemberPermissions(
             room: SavedRoom,
             name: String,
-            perms: MemberPermissions
+            perms: MemberPermissions,
+            before: MemberPermissions? = null
         ) {
             if (blockedByOldSchema("set_permissions")) return
             if (!beginBusy()) return
@@ -10374,11 +10446,18 @@ class MainActivity : AppCompatActivity() {
                     variant(
                         room, "roomchat_set_permissions",
                         "p_member_name" to name,
-                        "p_work_role" to perms.workRole,
-                        "p_can_post" to perms.canPost,
-                        "p_can_dm" to perms.canDm,
-                        "p_can_tasks" to perms.canTasks,
+                        // null = keep: untouched fields must not
+                        // overwrite another device's change.
+                        "p_work_role" to perms.workRole
+                            .takeIf { it != before?.workRole },
+                        "p_can_post" to perms.canPost
+                            .takeIf { it != before?.canPost },
+                        "p_can_dm" to perms.canDm
+                            .takeIf { it != before?.canDm },
+                        "p_can_tasks" to perms.canTasks
+                            .takeIf { it != before?.canTasks },
                         "p_can_media" to perms.canMedia
+                            .takeIf { it != before?.canMedia }
                     )
                 )
             ) { code, _, raw ->
@@ -10558,6 +10637,11 @@ class MainActivity : AppCompatActivity() {
                                 } else "."
                         )
                     )
+                    val dmCount = all
+                        .take(ROOM_EXPORT_MAX_MESSAGES).count {
+                            !it.optString("dm_to").isNullOrBlank()
+                        }
+                    val doExport = {
                     if (share) {
                         shareRoomFile(
                             fileName, content,
@@ -10572,6 +10656,24 @@ class MainActivity : AppCompatActivity() {
                             fileName, content,
                             format = if (markdown) "md" else "json"
                         )
+                    }
+                    }
+                    if (dmCount > 0) {
+                        AlertDialog.Builder(this@MainActivity)
+                            .setTitle(s(
+                                "DM ikut diekspor",
+                                "DMs included in export"))
+                            .setMessage(s(
+                                "$dmCount pesan DM yang bisa kamu baca ikut di file ini. Lanjut?",
+                                "$dmCount DM message(s) you can read are included in this file. Continue?"))
+                            .setNegativeButton(
+                                s("Batal", "Cancel"), null)
+                            .setPositiveButton(
+                                s("Lanjut ekspor", "Export anyway")
+                            ) { _, _ -> doExport() }
+                            .show()
+                    } else {
+                        doExport()
                     }
                 }
             }.start()
@@ -11420,6 +11522,9 @@ class MainActivity : AppCompatActivity() {
                     val prevTitle = room.title
                     val prevClosed = room.closed
                     val prevPerms = myPermissions(room)
+                    val prevPeerBlock = activeDmPeer?.let {
+                        dmPeerBlockFor(it)
+                    }
                     // Retain the schema verdict for click-time
                     // gating (the local shadows the field here).
                     if (newInfo != null) {
@@ -11529,7 +11634,9 @@ class MainActivity : AppCompatActivity() {
                     if (room.myRole != prevRole ||
                         room.title != prevTitle ||
                         room.closed != prevClosed ||
-                        myPermissions(room) != prevPerms
+                        myPermissions(room) != prevPerms ||
+                        activeDmPeer?.let { dmPeerBlockFor(it) } !=
+                            prevPeerBlock
                     ) {
                         // Owner-only sections / title / closed
                         // hints depend on these; rebuild the page

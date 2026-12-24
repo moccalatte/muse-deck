@@ -50,7 +50,9 @@ pub const SUMMARY_CAP: usize = 240;
 /// derived from card text by `category_for`. Anything that does
 /// not match a category is unknown and therefore untrusted unless
 /// its site or chat is trusted. Order in `CATEGORY_RULES` is the
-/// priority when several keywords appear.
+/// priority when several keywords appear: higher-risk
+/// categories (send/post/upload/connector/device) outrank
+/// download/open-site, so a mixed card never reads low-risk.
 pub const CATEGORIES: &[&str] = &[
     "open-site",
     "send-email",
@@ -97,17 +99,6 @@ const CATEGORY_RULES: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "download",
-        &[
-            "download",
-            "unduh",
-            "mengunduh",
-            "save the file",
-            "simpan file",
-            "simpan berkas",
-        ],
-    ),
-    (
         "upload",
         &[
             "upload",
@@ -132,6 +123,17 @@ const CATEGORY_RULES: &[(&str, &[&str])] = &[
     (
         "device",
         &["device", "perangkat", "phone", "ponsel", "telepon genggam"],
+    ),
+    (
+        "download",
+        &[
+            "download",
+            "unduh",
+            "mengunduh",
+            "save the file",
+            "simpan file",
+            "simpan berkas",
+        ],
     ),
     (
         "open-site",
@@ -569,7 +571,12 @@ pub fn decide(
             checkout: card.is_checkout(),
         };
     }
-    if !card.site.is_empty() && config.trusted_sites.contains(&card.site) {
+    // Site trust was granted from an open-site/download card; it
+    // must not silently cover send/post/upload to that site.
+    if !card.site.is_empty()
+        && config.trusted_sites.contains(&card.site)
+        && matches!(card.category(), Some("open-site") | Some("download"))
+    {
         return Decision::Click(MatchedBy::Site);
     }
     if let Some(category) = card.category() {

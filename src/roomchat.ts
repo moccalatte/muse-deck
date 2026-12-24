@@ -56,7 +56,10 @@ export const WORK_ROLE_MAX = 40;
 export function normalizeWorkRole(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const v = raw.trim();
-  return v.length <= WORK_ROLE_MAX ? v : null;
+  if (/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(v)) {
+    return null;
+  }
+  return [...v].length <= WORK_ROLE_MAX ? v : null;
 }
 interface RoomInfo {
   title?: string; mode?: string; closed?: boolean; role?: string;
@@ -99,7 +102,7 @@ export function mergePresenceNotes(
   });
 }
 
-export type MemberPresence = "ready" | "polling" | "listening" | "online" | "offline";
+export type MemberPresence = "ready" | "polling" | "listening" | "stalled" | "online" | "offline";
 
 /** The honest four states: "ready" only while an agent blocks in
  *  foreground `wait` (its next message lands in its turn, so it
@@ -123,11 +126,11 @@ export function memberPresence(
   }
   if (!m.online) return "offline";
   const note = m.note.trim();
-  return note === "ready" ? "ready" : note === "polling" ? "polling" : note === "listening" ? "listening" : "online";
+  return note === "ready" ? "ready" : note === "polling" ? "polling" : note === "listening" ? "listening" : note === "stalled" ? "stalled" : "online";
 }
 
 export function memberPresenceMark(p: MemberPresence): string {
-  return p === "ready" ? "●" : p === "polling" ? "◔" : p === "listening" ? "◑" : p === "online" ? "◐" : "○";
+  return p === "ready" ? "●" : p === "polling" ? "◔" : p === "listening" ? "◑" : p === "stalled" ? "◍" : p === "online" ? "◐" : "○";
 }
 
 /** Relative "last seen" bucket for an offline member, or null
@@ -163,6 +166,7 @@ export function memberPresenceLabel(m: MemberInfo): string {
     }
     return t("roomPolling");
   }
+  if (p === "stalled") return t("roomStalled");
   if (p === "listening") return t("roomListening");
   if (p === "online") return t("roomOnlineNotListening");
   const ago = lastSeenAgo(m.lastSeenAt);
@@ -212,7 +216,7 @@ export function withSetupMode(inviteLink: string, mode: SetupMode): string {
 
 /** One-paste setup instruction for an agent account. There is
  *  one setup now, both-active: a resident foreground `wait` in a
- *  standby side chat (replies in seconds, presence ● ready) AND
+ *  standby side chat (presence ● ready) AND
  *  a scheduled check every minute as backup, running at the same
  *  time — no Fast-vs-Saver choice for the owner to get wrong.
  *  "fast"/"saver" remain only so old invite links stay readable.
@@ -234,10 +238,10 @@ export function setupInstruction(
   const link = withSetupMode(inviteLink, mode);
   const label = lang === "id"
     ? mode === "both"
-      ? "standby balas hitungan detik + cek cadangan tiap 1 menit"
+      ? "standby + cek cadangan tiap 1 menit"
       : mode === "fast" ? "mode Cepat" : "mode Hemat"
     : mode === "both"
-      ? "standby replies in seconds + a backup check every minute"
+      ? "standby + a backup check every minute"
       : mode === "fast" ? "Fast mode" : "Saver mode";
   return lang === "id"
     ? `Ikut roomchat sebagai "${memberName}" (${label}): baca ${skill} lalu pasang dari link undangan ini (rahasia): ${link}`
@@ -405,12 +409,21 @@ export interface PermissionValues {
 export function permissionArgs(
   entry: Pick<RoomEntry, "room" | "name" | "token">,
   memberName: string, v: PermissionValues,
+  before?: PermissionValues,
 ): Record<string, unknown> {
+  // null = keep on the server: a dialog opened from a stale
+  // snapshot must not overwrite another device's change to a
+  // field this owner never touched.
+  const keep = <T,>(next: T, prev: T | undefined) =>
+    before && next === prev ? null : next;
   return {
     p_room: entry.room, p_name: entry.name, p_token: entry.token,
-    p_member_name: memberName, p_work_role: v.workRole,
-    p_can_post: v.canPost, p_can_dm: v.canDm,
-    p_can_tasks: v.canTasks, p_can_media: v.canMedia,
+    p_member_name: memberName,
+    p_work_role: keep(v.workRole, before?.workRole),
+    p_can_post: keep(v.canPost, before?.canPost),
+    p_can_dm: keep(v.canDm, before?.canDm),
+    p_can_tasks: keep(v.canTasks, before?.canTasks),
+    p_can_media: keep(v.canMedia, before?.canMedia),
   };
 }
 
@@ -535,7 +548,7 @@ export function sideChatThreadId(url: unknown): string | null {
 }
 
 const SIDECHAT_MARKER_RE =
-  /\[musedeck-sidechat account="([^"\]\u0000-\u001f\u007f]{1,128})" url="([^"\]\u0000-\u001f\u007f]{1,300})" label="([^"\]\u0000-\u001f\u007f]{1,200})"\]/g;
+  /\[musedeck-sidechat account="([^"\]\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]{1,64})" url="([^"\]\u0000-\u001f\u007f]{1,300})" label="([^"\]\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]{1,120})"\]/g;
 
 /** Split a body into plain-text and side-chat card segments.
  *  Invalid markers are not consumed: they remain in the text. */
@@ -544,16 +557,18 @@ export function parseSideChatMarkers(body: unknown): SideChatSegment[] {
   if (!text) return [];
   const out: SideChatSegment[] = [];
   let start = 0;
+  let cards = 0;
   for (const m of text.matchAll(SIDECHAT_MARKER_RE)) {
     const [, account, url, label] = m;
     const threadId = sideChatThreadId(url);
-    if (!threadId || account !== account.trim() || !account.trim() ||
-        !label.trim()) {
+    if (!threadId || cards >= 3 || account !== account.trim() ||
+        !account.trim() || !label.trim()) {
       continue; // look-alike/broken marker: plain text, no button
     }
     const at = m.index ?? 0;
     if (at > start) out.push({ kind: "text", text: text.slice(start, at) });
     out.push({ kind: "sidechat", account, url, label, threadId });
+    cards += 1;
     start = at + m[0].length;
   }
   if (start < text.length) out.push({ kind: "text", text: text.slice(start) });
@@ -1464,6 +1479,8 @@ export interface RoomNotifyState {
   /** True once history up to the cursor was seen silently. */
   baselined: boolean;
   unread: number;
+  /** Portion of unread that is DMs (badge clears per channel). */
+  dmUnread?: number;
 }
 
 export interface RoomNotifyStore {
@@ -1520,11 +1537,14 @@ export function normalizeRoomNotifyStore(raw: unknown): RoomNotifyStore {
       const s = value as Record<string, unknown>;
       const cursor = Number(s.cursor);
       const unread = Number(s.unread);
+      const dmUnread = Number(s.dmUnread);
       store.rooms[key] = {
         cursor: Number.isFinite(cursor) && cursor > 0 ? Math.floor(cursor) : 0,
         baselined: s.baselined === true,
         unread: Number.isFinite(unread) && unread > 0
           ? Math.min(MAX_UNREAD, Math.floor(unread)) : 0,
+        dmUnread: Number.isFinite(dmUnread) && dmUnread > 0
+          ? Math.min(MAX_UNREAD, Math.floor(dmUnread)) : 0,
       };
     }
   }
@@ -1738,6 +1758,9 @@ export function ingestRoomMessages(
     if (ctx.mode === "mute") continue;
     if (ctx.mode === "mentions" && !mentioned) continue;
     state.unread = Math.min(MAX_UNREAD, state.unread + 1);
+    if (dmTo === ctx.myName) {
+      state.dmUnread = Math.min(MAX_UNREAD, (state.dmUnread || 0) + 1);
+    }
     // The DM dot is recorded before the stale check: a DM found
     // >10 min late still happened, it just must not buzz the OS.
     if (dmTo === ctx.myName && from && !dmUnreadFrom.includes(from)) {
@@ -1754,7 +1777,9 @@ export function ingestRoomMessages(
   if (!state.baselined && ctx.caughtUp) state.baselined = true;
   // Whole-room viewing clears unread; channel viewing must not
   // wipe the DM unread that just accrued for the other channel.
-  if (ctx.viewing && !ctx.viewingChannel) state.unread = 0;
+  if (ctx.viewing && !ctx.viewingChannel) {
+    state.unread = 0; state.dmUnread = 0;
+  }
   return { state, notify, dmUnreadFrom };
 }
 
@@ -2320,8 +2345,13 @@ export function initRoomchat(
       });
       // Rust still applies the global notifications/sound switches;
       // roomKey lets a click reopen exactly this room.
-      void invoke("send_notification",
-        { title, body, roomKey: pending.roomKey }).catch(() => {});
+      const lastDm = [...pending.items].reverse().find((i) => i.dm);
+      void invoke("send_notification", {
+        title, body,
+        roomKey: lastDm
+          ? JSON.stringify({ k: pending.roomKey, dm: lastDm.from })
+          : pending.roomKey,
+      }).catch(() => {});
     }
     scheduleNotifyFlush();
   }
@@ -2357,7 +2387,11 @@ export function initRoomchat(
     }
     const state = notifyStore.rooms[key];
     if (state && state.unread > 0) {
-      state.unread = 0;
+      const dmPart = Math.min(state.dmUnread || 0, state.unread);
+      // Clear only the channel on screen: DM clears its portion,
+      // room clears the rest. Neither eats the other's badge.
+      state.unread = ch.kind === "dm" ? state.unread - dmPart : dmPart;
+      if (ch.kind === "dm") state.dmUnread = 0;
       persistNotify();
     }
     renderRoomBadge();
@@ -2979,8 +3013,17 @@ export function initRoomchat(
   // emits the room key; main.ts forwards it as this document event
   // (and shows the room page), here we open exactly that room.
   document.addEventListener("musedeck-open-room", (event) => {
-    const key = (event as CustomEvent<unknown>).detail;
-    if (typeof key !== "string") return;
+    const raw = (event as CustomEvent<unknown>).detail;
+    if (typeof raw !== "string") return;
+    let key = raw;
+    let dmPeer: string | null = null;
+    try {
+      const parsed = JSON.parse(raw) as { k?: unknown; dm?: unknown };
+      if (typeof parsed?.k === "string") {
+        key = parsed.k;
+        dmPeer = typeof parsed.dm === "string" ? parsed.dm : null;
+      }
+    } catch { /* plain room key from older notifications */ }
     const entry = store.rooms.find((e) => entryKey(e) === key);
     if (!entry) return;
     if (entryKey(entry) !== store.active) {
@@ -2988,6 +3031,7 @@ export function initRoomchat(
       persist();
       resetRoomView();
     }
+    if (dmPeer) setChannel(dmPeer);
     markRoomRead(entry);
     renderAll();
     void poll(true);
@@ -3011,7 +3055,7 @@ export function initRoomchat(
     const entry = active();
     $("room-current-empty").classList.toggle("hidden", !!entry);
     $("room-current-body").classList.toggle("hidden", !entry);
-    const nonOwner = !!entry && !!role() && role() !== "owner";
+    const nonOwner = !!entry && role() !== "owner";
     document.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>(".room-owner-only")
       .forEach((el) => { el.disabled = !entry || nonOwner; });
     if (!entry) { renderComposer(); return; }
@@ -3189,7 +3233,7 @@ export function initRoomchat(
       box.innerHTML = `<p class="note room-empty-note">${esc(t("roomNoMembers"))}</p>`;
       return;
     }
-    const ownerControls = role() === "owner" || !role();
+    const ownerControls = role() === "owner";
     box.innerHTML = members.map((m) => {
       const hasLink = !!entry.links[m.name];
       const seated = seatedByName.get(m.name);
@@ -3405,6 +3449,43 @@ export function initRoomchat(
     void backgroundPollRooms();
   });
   $("room-test").addEventListener("click", () => { void testConnection(); });
+  // Setup wizard: every step is one click from here — the user
+  // never has to find supabase.com, the SQL Editor, or the
+  // schema file on their own.
+  const openSetupUrl = (url: string) => {
+    void invoke("open_external", { url }).catch((e) => {
+      saveStatus(friendly(e));
+    });
+  };
+  document.getElementById("room-wiz-supabase")
+    ?.addEventListener("click", () => {
+      openSetupUrl("https://supabase.com/dashboard");
+    });
+  document.getElementById("room-wiz-sql")
+    ?.addEventListener("click", () => {
+      const typed = input("room-url").value.trim();
+      const url = typed ? normalizeSupabaseUrl(typed) || "" : store.url;
+      const ref = url.match(/^https:\/\/([a-z0-9-]+)\.supabase\.co$/i)?.[1];
+      if (!ref) {
+        saveStatus(t("roomWizNeedUrl"));
+        input("room-url").focus();
+        return;
+      }
+      openSetupUrl(
+        `https://supabase.com/dashboard/project/${ref}/sql/new`);
+    });
+  document.getElementById("room-wiz-copy-schema")
+    ?.addEventListener("click", async () => {
+      try {
+        const mod = await import(
+          "../roomchat/supabase/schema.sql?raw");
+        const copied = await copyTextToClipboard(mod.default);
+        saveStatus(t(copied ? "roomWizSchemaCopied" : "roomCopyFailed"));
+        if (copied) toast(t("roomWizSchemaCopied"));
+      } catch (e) {
+        saveStatus(friendly(e));
+      }
+    });
   $("room-show-key").addEventListener("click", () => {
     const field = input("room-anon");
     const show = field.type === "password";
@@ -3744,7 +3825,13 @@ export function initRoomchat(
         const values = await askPermissions(member);
         if (!values || active() !== entry) return;
         await rpc(store, "roomchat_set_permissions",
-          permissionArgs(entry, name, values));
+          permissionArgs(entry, name, values, {
+            workRole: member.workRole,
+            canPost: member.canPost ?? true,
+            canDm: member.canDm ?? true,
+            canTasks: member.canTasks ?? true,
+            canMedia: member.canMedia ?? true,
+          }));
         members = members.map((m) => m.name === name
           ? { ...m, workRole: values.workRole,
               canPost: values.canPost, canDm: values.canDm,
@@ -5129,12 +5216,19 @@ export function initRoomchat(
         // = caption was withheld (no can_post), so the typed
         // text was never sent and must not be thrown away.
         if (sent === 1 && !keepDraft) {
-          ($("room-input") as HTMLTextAreaElement).value = "";
-          drafts.delete(draftKey(entry, { kind: "room" }));
+          const dk = draftKey(entry, { kind: "room" });
+          if ((drafts.get(dk) ?? "").trim() === caption) drafts.delete(dk);
+          const field = $("room-input") as HTMLTextAreaElement;
+          if (active() === entry &&
+              channelOf(entry).kind === "room" &&
+              field.value.trim() === caption) {
+            field.value = "";
+          }
         }
         if (attachments.length) renderAttachments();
       }
-      clearAttachments();
+      attachments = attachments.filter((x) => !queue.includes(x));
+      renderAttachments();
       announce(queue.length === 1
         ? t("roomMediaSent")
         : t("roomMediaSentMany", { count: queue.length }));
@@ -5199,20 +5293,25 @@ export function initRoomchat(
     // DM RPC only exists in the newest schema: explain the
     // re-Run at click time, draft untouched, never 404 silently.
     if (ch.kind === "dm" && schemaGate()) return;
+    const sentReplyId = replyTo?.id ?? null;
     busy("room-send", true, t("roomSending"));
     try {
       if (ch.kind === "dm") {
         await rpc(store, "roomchat_dm_post",
-          dmPostArgs(entry, ch.peer, body, replyTo?.id ?? null, rand(8)));
+          dmPostArgs(entry, ch.peer, body, sentReplyId, rand(8)));
       } else {
         await rpc(store, "roomchat_post", {
           ...auth(entry), p_body: body,
-          p_reply_to: replyTo?.id ?? null, p_client_id: rand(8),
+          p_reply_to: sentReplyId, p_client_id: rand(8),
         });
       }
-      replyTo = null;
-      field.value = "";
-      drafts.delete(draftKey(entry, ch));
+      const dk = draftKey(entry, ch);
+      if ((drafts.get(dk) ?? "").trim() === body) drafts.delete(dk);
+      if (active() === entry &&
+          draftKey(entry, channelOf(entry)) === draftKey(entry, ch)) {
+        if (replyTo?.id === sentReplyId) replyTo = null;
+        if (field.value.trim() === body) field.value = "";
+      }
       status("");
       await poll(true);
       const box = $("room-messages"); box.scrollTop = box.scrollHeight;

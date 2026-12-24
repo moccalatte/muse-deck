@@ -505,10 +505,11 @@ function sidechatMarker(flags) {
   if (!account || !rawUrl || !label) {
     throw new UsageError(SIDECHAT_USAGE);
   }
-  if (!MEMBER_NAME_RE.test(account)) {
+  if ([...account].length > 64 ||
+      /["\[\]\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(account)) {
     throw new UsageError(
-      '--account must be a Deck account name ' +
-      '(letters/digits/._-, max 64 chars, no spaces or quotes)');
+      '--account must be the exact Deck account name ' +
+      '(max 64 chars, spaces allowed, no quotes/brackets)');
   }
   let parsed;
   try {
@@ -530,7 +531,8 @@ function sidechatMarker(flags) {
       '(https only, host muse.ai, id 8-64 chars of A-Za-z0-9-, ' +
       'no query/fragment/credentials/port)');
   }
-  if ([...label].length > 120 || /[\[\]"\u0000-\u001f\u007f]/
+  if ([...label].length > 120 ||
+      /[\[\]"\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/
       .test(label)) {
     throw new UsageError(
       '--label must be 1-120 chars with no [ ] " or newline ' +

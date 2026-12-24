@@ -18,7 +18,7 @@
  *  replies/scenarios, notifications) — plus the stability/
  *  privacy audit. The tour steps live in main.ts
  *  (WHATS_NEW_STEPS); keep them in sync with this note. */
-export const WHATS_NEW_VERSION = "0.4.1";
+export const WHATS_NEW_VERSION = "0.4.2";
 
 /** Compare dotted numeric versions: -1, 0 or 1. Non-numeric or
  *  missing parts count as 0, so a damaged stored value can never

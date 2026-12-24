@@ -2310,6 +2310,7 @@ function renderAccountHub(snap: Snapshot) {
     ? t("shownCount", { shown: list.length, total: snap.accounts.length })
     : "";
   shown.classList.toggle("hidden", !isFiltered);
+  $("account-summary").classList.toggle("hidden", isFiltered);
   const orgRowsNow = buildOrgRows(snap);
   const hasOrgContent = orgRowsNow.some(
     (row) => row.kind === "account" || row.kind === "folder",

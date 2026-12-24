@@ -476,7 +476,7 @@ const badShares = [
   ["--account", "Alpha", "--url", `${threadUrl}/`, "--label", "x"],
   ["--account", "Alpha", "--url",
     "https://MUSE.AI/thread/abcDEF123-xyz789", "--label", "x"],
-  ["--account", "Al pha", "--url", threadUrl, "--label", "x"],
+  ["--account", "Al\u202epha", "--url", threadUrl, "--label", "x"],
   ["--account", 'Al"pha', "--url", threadUrl, "--label", "x"],
   ["--account", "Alpha", "--url", threadUrl, "--label", "a]b"],
   ["--account", "Alpha", "--url", threadUrl, "--label", 'a"b'],

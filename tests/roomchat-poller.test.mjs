@@ -112,7 +112,7 @@ ok("Android: polling window, templates, quote send, home shortcut");
 
 // Desktop quote UI wired to real reply_to, never body-prefix faking.
 const tsRoom = read("src/roomchat.ts");
-assert.match(tsRoom, /p_reply_to: replyTo\?\.id \?\? null/);
+assert.match(tsRoom, /p_reply_to: sentReplyId/);
 assert.match(read("index.html"), /room-quote-chip/);
 assert.match(read("index.html"), /room-scenarios/);
 assert.doesNotMatch(tsRoom, /roomchat_heartbeat", \{\s*p_room: entry\.room, p_name: name/,

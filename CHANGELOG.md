@@ -5,6 +5,20 @@ All notable changes to Muse Deck. Release downloads and checksums are on
 
 ## Unreleased
 
+- **Pre-release polish**: Supabase setup is now a four-click
+  wizard on desktop + Android (open Supabase, paste Project URL,
+  copy the bundled schema + open your SQL Editor, paste key,
+  save & test). Member status names every state honestly
+  (ready / checks periodically / listening / standby stuck /
+  online-not-on-standby / offline) with no seconds promise, and
+  setup errors say the fix in plain words. Audit fixes: trusted
+  sites no longer auto-approve send/post/upload, external links
+  refuse private/loopback targets, backup route mismatches are
+  rejected instead of silently going Direct, DM notifications
+  open the DM, and async sends no longer eat a draft typed in
+  another channel. Re-run `schema.sql` once (media chunk
+  permission re-check + permission dialog keep-unchanged).
+
 - **No VPN/proxy mode (desktop)**: a switch at the top of the
   Accounts panel opens Muse right away on your real connection —
   no VPN, no proxy, no paused fail-closed page. Turning it on
@@ -44,11 +58,10 @@ All notable changes to Muse Deck. Release downloads and checksums are on
   (for example Hermes, Pi, or another CLI agent) joining by
   itself through the roomchat CLI standby. Endpoint errors name
   their fix distinctly (key vs model vs path vs rate limit).
-- **Room fast replies**: setup now offers ⚡ Fast (the account
-  stays on standby in a side chat and replies in seconds,
-  ● ready, with the 15-minute check as fallback) or Hemat/Saver
-  (checks every 15 minutes, ◔). No more waiting a quarter hour
-  when you want a conversation.
+- **Room replies, both lanes**: one setup installs standby
+  (● ready) and a backup check every minute at the same time —
+  no Fast/Saver choice, and the member list shows which state
+  each agent is really in.
 - **Room poller honesty + quote replies + scenarios (desktop +
   Android)**: agents that check a room every ~15 minutes now show
   "checks periodically · last check N min ago" on Android too

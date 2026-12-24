@@ -262,6 +262,7 @@
     <section id="panel-settings" class="panel hidden" data-i18n-aria="appBackupLock" aria-label="App, backup &amp; lock">
       <details id="app-box" open>
         <summary data-i18n="appBackupLock">App, backup &amp; lock</summary>
+        <h3 class="panel-subhead" data-i18n="settingsAppearance">Appearance &amp; help</h3>
         <label class="field-label" data-i18n="themeLabel">Theme</label>
         <div class="segmented" role="group" data-i18n-aria="themeLabel" aria-label="Theme">
           <button class="seg theme-seg" data-theme="auto" type="button" data-i18n="themeAuto">Auto</button>
@@ -281,6 +282,7 @@
           <button id="take-tour-projects" class="btn btn-secondary" type="button" data-i18n="takeTourProjects">Project tour</button>
           <button id="take-tour-usage" class="btn btn-secondary" type="button" data-i18n="takeTourUsage">Token tour</button>
         </div>
+        <h3 class="panel-subhead" data-i18n="settingsData">Data &amp; updates</h3>
         <div class="row-gap">
           <button id="leak-test" class="btn btn-secondary" data-i18n="leakTest">Leak test</button>
           <button id="clean-up" class="btn btn-secondary" data-i18n="cleanUp">Clean up</button>
@@ -307,6 +309,7 @@
           <input id="set-close-tray" type="checkbox">
           <span data-i18n="closeToTray">Close button hides to tray (instead of quitting)</span>
         </label>
+        <h3 class="panel-subhead" data-i18n="settingsSecurity">Security</h3>
         <label class="field-label" for="set-hotkey" data-i18n="hotkeyLabel">Global hotkey: toggle VPN</label>
         <select id="set-hotkey">
           <option value="ctrl+alt+v">Ctrl+Alt+V</option>
@@ -323,6 +326,7 @@
           <button id="lock-set" class="btn btn-secondary" data-i18n="setAppLock">Set app lock…</button>
           <button id="lock-now" class="btn btn-ghost hidden" data-i18n="lockNow">Lock now</button>
         </div>
+        <p class="note" id="lock-note">App lock is off. While locked, account pages are hidden and account traffic is blocked until you unlock.</p>
         <label class="field-label" for="set-auto-lock" data-i18n="autoLock">Auto-lock after idle</label>
         <select id="set-auto-lock">
           <option value="0" data-i18n="never">Never</option>
@@ -332,6 +336,7 @@
           <option value="30">30 minutes</option>
           <option value="60">60 minutes</option>
         </select>
+        <h3 class="panel-subhead" data-i18n="settingsMore">More</h3>
         <label class="field-label" data-i18n="downloadFolder">Download folder</label>
         <p class="note" id="download-dir-note"></p>
         <div class="row-gap">
@@ -347,8 +352,7 @@
           <span data-i18n="notificationSoundLabel">Play a short sound with notifications</span>
         </label>
         <p class="note" data-i18n="shortcutsNote">Shortcuts: Ctrl+1…9 switch account, Ctrl+Tab next account, Ctrl+Shift+Tab previous.</p>
-        <p class="note" data-i18n="quotaNote">Muse does not offer a stable way for other apps to read account quota/credits, so Muse Deck shows session status and last active instead of inventing numbers.</p>
-        <p class="note" id="lock-note">App lock is off. While locked, account pages are hidden and account traffic is blocked until you unlock.</p>
+        <p class="note" data-i18n="quotaNote">Quota isn't readable by other apps — session status is shown instead.</p>
       </details>
       <div id="warnings"></div>
       <button type="button" class="note version-note" id="version-note"></button>
@@ -377,16 +381,29 @@
         <div class="room-side" id="room-side">
           <section class="room-card room-card-setup" aria-labelledby="room-step1">
             <details id="room-setup"><summary><span class="room-step-num">1</span> <span id="room-step1" data-i18n="roomSetupOnce">Setup (once)</span></summary>
-            <p class="note" data-i18n="roomAdvancedNote">The owner sets this once from a free Supabase project (see docs/roomchat-supabase.md). Never paste the service_role key.</p>
-            <label class="field-label" for="room-url">Supabase URL</label>
+            <p class="note" data-i18n="roomAdvancedNote">Rooms live in your own free Supabase project. Four clicks, once:</p>
+            <h4 class="room-subhead" data-i18n="roomWiz1">1. Create the project</h4>
+            <p class="note" data-i18n="roomWiz1Body">Sign up / sign in → New project.</p>
+            <div class="row-gap"><button id="room-wiz-supabase" class="btn btn-secondary" type="button" data-i18n="roomWizOpenSupabase">Open supabase.com ↗</button></div>
+            <h4 class="room-subhead" data-i18n="roomWiz2">2. Paste the Project URL</h4>
+            <p class="note" data-i18n="roomWiz2Body">In your project: Connect button, or Settings → API Keys.</p>
+            <label class="field-label" for="room-url">Project URL</label>
             <input id="room-url" type="text" autocomplete="off" spellcheck="false" placeholder="https://xxxx.supabase.co">
+            <h4 class="room-subhead" data-i18n="roomWiz3">3. Install the room tables (schema)</h4>
+            <p class="note" data-i18n="roomWiz3Body">Copy the schema, open the SQL Editor, then New query → paste → Run.</p>
+            <div class="row-gap">
+              <button id="room-wiz-copy-schema" class="btn btn-secondary" type="button" data-i18n="roomWizCopySchema">Copy schema.sql</button>
+              <button id="room-wiz-sql" class="btn btn-secondary" type="button" data-i18n="roomWizOpenSql">Open SQL Editor ↗</button>
+            </div>
+            <h4 class="room-subhead" data-i18n="roomWiz4">4. Paste the key, save &amp; test</h4>
+            <p class="note" data-i18n="roomWiz4Body">Settings → API Keys → copy the publishable or anon key.</p>
             <label class="field-label" for="room-anon" data-i18n="roomAnonLabel">Anon / publishable key</label>
             <div class="room-key-row">
               <input id="room-anon" type="password" autocomplete="off" spellcheck="false" placeholder="sb_publishable_…">
               <button id="room-show-key" class="btn btn-secondary" type="button" data-i18n="roomShow">Show</button>
             </div>
             <div class="row-gap">
-              <button id="room-save" class="btn btn-primary" type="button" data-i18n="roomSave">Save</button>
+              <button id="room-save" class="btn btn-primary" type="button" data-i18n="roomSaveTest">Save &amp; test connection</button>
               <button id="room-test" class="btn btn-secondary" type="button" data-i18n="roomTest">Test connection</button>
             </div>
             <p id="room-save-status" class="note room-save-status" aria-live="polite"></p>

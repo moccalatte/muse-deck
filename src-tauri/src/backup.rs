@@ -211,7 +211,9 @@ pub fn validate_payload(payload: &mut BackupPayload) -> Result<(), String> {
                 .iter()
                 .any(|p| &p.id == profile_id && p.kind != "ssh") =>
         {
-            state.route = RoutePref::Direct;
+            return Err(
+                "That backup route points at a missing profile. Nothing was changed.".into(),
+            );
         }
         RoutePref::Ssh { profile_id }
             if !state
@@ -219,7 +221,9 @@ pub fn validate_payload(payload: &mut BackupPayload) -> Result<(), String> {
                 .iter()
                 .any(|p| &p.id == profile_id && p.kind == "ssh") =>
         {
-            state.route = RoutePref::Direct;
+            return Err(
+                "That backup route points at a missing profile. Nothing was changed.".into(),
+            );
         }
         _ => {}
     }
@@ -491,10 +495,10 @@ mod tests {
             username: String::new(),
         };
         assert!(validate_payload(&mut bad).is_err());
-        // Missing active/selected fall back to real entries, a bogus
-        // auto-lock interval resets, and a route kind pointing at the
-        // wrong profile kind falls back to Direct instead of failing
-        // later with a misleading damaged-login error.
+        // Missing active/selected fall back to real entries and a
+        // bogus auto-lock interval resets. A route kind pointing at
+        // the wrong profile kind must reject the backup: silently
+        // landing on Direct would load pages on the real IP.
         let mut soft = payload();
         soft.state.active_account_id = None;
         soft.state.selected_profile_id = None;
@@ -513,11 +517,12 @@ mod tests {
         soft.state.route = crate::route::RoutePref::Xray {
             profile_id: "alt1".into(),
         };
+        assert!(validate_payload(&mut soft).is_err());
+        soft.state.route = crate::route::RoutePref::Direct;
         validate_payload(&mut soft).unwrap();
         assert_eq!(soft.state.active_account_id.as_deref(), Some("a1"));
         assert_eq!(soft.state.selected_profile_id.as_deref(), Some("p1"));
         assert_eq!(soft.state.auto_lock_minutes, 0);
-        assert!(matches!(soft.state.route, crate::route::RoutePref::Direct));
     }
 
     #[test]

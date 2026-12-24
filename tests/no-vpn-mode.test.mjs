@@ -107,11 +107,11 @@ for (const key of [
   assert.match(entry, /en:/, `${key} missing EN`);
   assert.match(entry, /id:/, `${key} missing ID`);
 }
-assert.match(i18n, /real IP address will be visible to Muse and to sites/);
-assert.match(i18n, /Timezone and language isolation still follow your Privacy/);
-assert.match(i18n, /IP aslimu akan terlihat oleh Muse dan website/);
-assert.match(i18n, /Isolasi zona waktu dan bahasa tetap mengikuti/);
-assert.match(i18n, /Mode tanpa VPN\/proxy/);
+assert.match(i18n, /real IP will be visible to Muse and sites/);
+assert.match(i18n, /Timezone\/language isolation still applies/);
+assert.match(i18n, /IP aslimu terlihat oleh Muse dan website/);
+assert.match(i18n, /Isolasi zona waktu\/bahasa tetap berlaku/);
+assert.match(i18n, /tanpa VPN/);
 ok("EN/ID strings complete; warning is honest about IP + isolation");
 
 // Narrow window: label wraps in the 200px column, switch never

@@ -570,9 +570,8 @@ private fun pathSegments(uri: URI): List<String> =
 private fun chatUrlKey(raw: String): String? {
     val uri = parseUri(raw) ?: return null
     val path = (uri.rawPath ?: "").removeSuffix("/")
-    val query = uri.rawQuery?.let { "?$it" } ?: ""
     return "${uri.scheme?.lowercase()}://" +
-        "${uri.host?.lowercase()}$path$query"
+        "${uri.host?.lowercase()}$path"
 }
 
 /** Dua link menunjuk chat yang sama (fragment/slash diabaikan)? */
@@ -656,7 +655,8 @@ fun captureCandidate(
     ) {
         return null
     }
-    val chatShaped = segments.size >= 2 ||
+    val chatShaped = (segments.size == 2 &&
+        first in setOf("chat", "c", "thread")) ||
         (segments.size == 1 && first.length >= 12 &&
             first.all {
                 (it.isLetterOrDigit() && it.code < 128) ||
@@ -665,6 +665,5 @@ fun captureCandidate(
     if (!chatShaped) return null
     val key = chatUrlKey(raw) ?: return null
     if (baseline.any { chatUrlKey(it) == key }) return null
-    val query = uri.rawQuery?.let { "?$it" } ?: ""
-    return "https://muse.ai${uri.rawPath ?: ""}$query"
+    return "https://muse.ai${uri.rawPath ?: ""}"
 }

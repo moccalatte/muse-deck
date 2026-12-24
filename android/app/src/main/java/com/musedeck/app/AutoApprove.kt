@@ -56,10 +56,6 @@ private val CATEGORY_RULES: List<Pair<String, List<String>>> = listOf(
         "post", "publish", "posting", "publikasikan",
         "unggah postingan", "memposting"
     ),
-    "download" to listOf(
-        "download", "unduh", "mengunduh", "save the file",
-        "simpan file", "simpan berkas"
-    ),
     "upload" to listOf(
         "upload", "unggah", "mengunggah", "attach", "lampirkan",
         "lampiran"
@@ -70,6 +66,10 @@ private val CATEGORY_RULES: List<Pair<String, List<String>>> = listOf(
     ),
     "device" to listOf(
         "device", "perangkat", "phone", "ponsel", "telepon genggam"
+    ),
+    "download" to listOf(
+        "download", "unduh", "mengunduh", "save the file",
+        "simpan file", "simpan berkas"
     ),
     "open-site" to listOf(
         "open", "visit", "browse", "buka", "membuka", "kunjungi",
@@ -344,7 +344,8 @@ fun autoApproveDecide(
     if (card.isCheckout() || isDestructiveText(card.summary)) {
         return AutoApproveDecision.Pending(checkout = card.isCheckout())
     }
-    if (card.site.isNotEmpty() && card.site in config.trustedSites) {
+    if (card.site.isNotEmpty() && card.site in config.trustedSites &&
+        card.category() in setOf("open-site", "download")) {
         return AutoApproveDecision.Click(AutoApproveMatchedBy.SITE)
     }
     val category = card.category()

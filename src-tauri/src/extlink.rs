@@ -104,10 +104,42 @@ pub fn external_target(url: &Url) -> Option<String> {
         return None;
     }
     let host = url.host_str()?;
-    if is_in_app_host(host) {
+    if is_in_app_host(host) || is_private_or_loopback_host(host) {
         return None;
     }
     Some(url.to_string())
+}
+
+/// A page must never bounce the system browser at the user's own
+/// machine or LAN (router admin, local services) on the real IP.
+fn is_private_or_loopback_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    // host_str() brackets IPv6 literals: "[::1]".
+    let host = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(&host).to_string();
+    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") {
+        return true;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || match ip {
+                    std::net::IpAddr::V4(v4) => {
+                        v4.is_private() || v4.is_link_local() || v4.is_broadcast()
+                    }
+                    std::net::IpAddr::V6(v6) => {
+                        v6.is_unique_local()
+                            || v6.is_unicast_link_local()
+                            || v6.to_ipv4_mapped().is_some_and(|v4| {
+                                v4.is_loopback() || v4.is_private()
+                                    || v4.is_link_local() || v4.is_unspecified()
+                            })
+                    }
+                }
+        }
+        Err(_) => false,
+    }
 }
 
 /// Parse the signal navigation back into the external URL to open.

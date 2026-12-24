@@ -39,8 +39,8 @@ assert.doesNotMatch(setup, /Cepat —|Hemat —|Fast —|Saver —/);
 assert.doesNotMatch(setup, /mode Cepat|mode Hemat|Fast mode|Saver mode/);
 assert.match(setup, /mode=both|inviteLinkWithMode\([^)]*"both"\)/);
 assert.match(setup, /keduanya aktif|both.*active/i);
-assert.match(setup, /hitungan detik/);
-assert.match(setup, /replies in seconds/);
+assert.match(setup, /standby \+ cek cadangan/);
+assert.doesNotMatch(setup, /replies in seconds/);
 assert.match(setup, /tiap 1 menit/);
 assert.match(setup, /every minute/);
 assert.doesNotMatch(setup, /15 menit|15 minutes/);
@@ -57,8 +57,8 @@ const copyLink = slice(main, "private fun copyMemberLink", 1600);
 assert.doesNotMatch(copyLink, /mode=both/);
 // Members hint explains both instead of sending users to
 // desktop to tick accounts / pick a speed.
-assert.match(main, /tidak perlu pilih Cepat\/Hemat/);
-assert.match(main, /no need to pick Fast\/Saver/);
+assert.match(main, /Online saja belum berarti pasti membalas/);
+assert.match(main, /Online alone does not guarantee a reply/);
 // Adding an agent member copies the both setup text directly.
 const addMember = slice(main, "private fun addMember", 4200);
 assert.match(addMember, /setupTextBoth|copySetupText/);

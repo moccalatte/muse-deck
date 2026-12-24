@@ -531,6 +531,7 @@ pub fn reorder<T>(items: &mut Vec<T>, from: usize, to: usize) -> Result<(), Stri
 fn url_key(url: &url::Url) -> String {
     let mut key = url.clone();
     key.set_fragment(None);
+    key.set_query(None);
     let text = key.to_string();
     text.strip_suffix('/').unwrap_or(&text).to_string()
 }
@@ -608,7 +609,10 @@ pub fn capture_candidate(raw: &str, baseline: &[String], allow_loopback: bool) -
     {
         return None;
     }
-    let chat_shaped = segments.len() >= 2
+    // Two segments alone is not a chat: /foo/bar section pages
+    // must not be filed. Known chat spellings, or one long id.
+    let chat_shaped = (segments.len() == 2
+        && matches!(first.as_str(), "chat" | "c" | "thread"))
         || (segments.len() == 1
             && first.len() >= 12
             && first
@@ -628,6 +632,7 @@ pub fn capture_candidate(raw: &str, baseline: &[String], allow_loopback: bool) -
     }
     let mut saved = url.clone();
     saved.set_fragment(None);
+    saved.set_query(None);
     Some(saved.to_string())
 }
 

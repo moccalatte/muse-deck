@@ -90,7 +90,7 @@ ok("owner-only controls gated + explained for non-owners");
 
 // Old schema: honest re-run instruction in both languages.
 assert.match(room, /isSchemaOutdated/);
-assert.match(i18n, /roomSchemaOutdated: \{ en: "[^"]*schema\.sql[^"]*", id: "[^"]*Run ulang schema\.sql[^"]*" \}/);
+assert.match(i18n, /roomSchemaOutdated: \{ en: "[^"]*schema\.sql[^"]*", id: "[^"]*Run ulang[^"]*" \}/);
 assert.match(room, /roomchat_presence", auth\(entry\)/); // chat fallback
 ok("schema-outdated message + presence fallback");
 

@@ -723,7 +723,7 @@ pub fn init_script(eff: &EffectiveIsolation) -> String {
       explicit.set(instance, hadTz);
       return instance;
     }}
-    DTF.prototype = OrigDTF.prototype;
+    DTF.prototype = Object.create(OrigDTF.prototype, {{ constructor: {{ value: DTF }} }});
     DTF.supportedLocalesOf = OrigDTF.supportedLocalesOf.bind(OrigDTF);
     var origResolved = OrigDTF.prototype.resolvedOptions;
     OrigDTF.prototype.resolvedOptions = function () {{
@@ -963,7 +963,7 @@ pub fn init_script(eff: &EffectiveIsolation) -> String {
       return new (Function.prototype.bind.apply(OrigRTC, [null].concat([].slice.call(arguments))))();
     }}
     if (OrigRTC) {{
-      BlockedRTC.prototype = OrigRTC.prototype;
+      BlockedRTC.prototype = Object.create(OrigRTC.prototype, {{ constructor: {{ value: BlockedRTC }} }});
       window.RTCPeerConnection = BlockedRTC;
       window.webkitRTCPeerConnection = BlockedRTC;
     }}

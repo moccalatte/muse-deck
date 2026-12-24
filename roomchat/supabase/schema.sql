@@ -1779,6 +1779,7 @@ declare
   v_received bigint;
 begin
   select * into a from public.roomchat__auth(p_room, p_name, p_token);
+  perform public.roomchat__require_perm(a.member_id, 'can_media');
 
   -- Metadata only, never the bytes: this used to select the whole
   -- upload row (detoasting the partial file) and then append into
@@ -2799,7 +2800,7 @@ declare
   a record;
   v_role text;
   v_target public.members%rowtype;
-  v_work_role text := btrim(coalesce(p_work_role, ''));
+  v_work_role text := case when p_work_role is null then null else btrim(p_work_role) end;
 begin
   select * into a from public.roomchat__auth(p_room, p_name, p_token);
   if a.member_role <> 'owner' then
@@ -2807,8 +2808,8 @@ begin
       'roomchat: only the room owner can set member permissions'
       using errcode = 'P0001';
   end if;
-  if char_length(v_work_role) > 40
-     or v_work_role ~ '[[:cntrl:]]' then
+  if v_work_role is not null and (char_length(v_work_role) > 40
+     or v_work_role ~ '[[:cntrl:]]') then
     raise exception
       'roomchat: work_role must be at most 40 characters with no control characters'
       using errcode = '22023';
@@ -2842,7 +2843,7 @@ begin
   end if;
 
   update public.members
-     set work_role = v_work_role,
+     set work_role = coalesce(v_work_role, work_role),
          can_post = coalesce(p_can_post, can_post),
          can_dm = coalesce(p_can_dm, can_dm),
          can_tasks = coalesce(p_can_tasks, can_tasks),

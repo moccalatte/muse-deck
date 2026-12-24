@@ -102,7 +102,7 @@ assert.equal(room.memberPresenceLabel(member({ note: "ready" })),
 assert.equal(room.memberPresenceLabel(member({ note: "listening" })),
   "listening — may not reply");
 assert.equal(room.memberPresenceLabel(member({})),
-  "online — not listening yet");
+  "online — not on standby yet");
 assert.match(room.memberPresenceLabel(member({ online: false,
   lastSeenAt: new Date(Date.now() - 15 * 60000).toISOString() })),
   /^offline · last seen 15 min ago$/);
@@ -114,11 +114,11 @@ assert.equal(room.memberPresenceLabel(member({ note: "ready" })),
 assert.equal(room.memberPresenceLabel(member({ note: "listening" })),
   "mendengarkan — belum tentu membalas");
 assert.equal(room.memberPresenceLabel(member({})),
-  "online — belum mendengarkan");
-assert.match(i18n.t("roomMembersHint"), /Centang akun/);
+  "online — belum standby");
+assert.match(i18n.t("roomMembersHint"), /standby macet/);
 i18n.setUiLanguage("en");
-assert.match(i18n.t("roomMembersHint"), /Tick an account/);
-ok("EN+ID labels: listening / not listening yet / offline+last seen");
+assert.match(i18n.t("roomMembersHint"), /standby stuck/);
+ok("EN+ID labels: listening / not on standby / offline+last seen");
 
 // Schema contract: room_info members expose note + last_seen_at
 // (presence already did); re-Running schema.sql stays idempotent
@@ -140,13 +140,14 @@ ok("schema: room_info + presence both return note/last_seen_at");
 // Android twin: same three states/marks/buckets + bilingual labels.
 const kt = read("android/app/src/main/java/com/musedeck/app/Roomchat.kt");
 const main = read("android/app/src/main/java/com/musedeck/app/MainActivity.kt");
-assert.match(kt, /enum class MemberPresence \{ READY, POLLING, LISTENING, ONLINE, OFFLINE \}/);
+assert.match(kt, /enum class MemberPresence \{ READY, POLLING, LISTENING, STALLED, ONLINE, OFFLINE \}/);
 assert.match(kt, /note\?\.trim\(\) == "listening" -> MemberPresence\.LISTENING/);
 assert.match(kt, /MemberPresence\.ONLINE -> "◐"/);
 assert.match(kt, /fun lastSeenAgo\(lastSeenAt: String\?, nowMs: Long\)/);
 for (const s of ["siap balas", "ready to reply",
   "mendengarkan — belum tentu membalas", "listening — may not reply",
-  "online — belum mendengarkan", "online — not listening yet",
+  "online — belum standby", "online — not on standby yet",
+  "standby macet", "standby stuck",
   "terakhir terlihat", "last seen", "cek berkala",
   "checks periodically", "keduanya aktif", "both active",
   "cek cadangan tiap 1 menit", "backup check every minute"]) {

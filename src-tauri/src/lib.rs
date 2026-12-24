@@ -1462,7 +1462,11 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
             // iframe navigating to the signal path on its own
             // origin must not spawn a system-browser tab.
             if extlink::is_signal(url) {
-                if radar::signal_host_allowed(url, test_home_active()) {
+                let gated = {
+                    let state = app_nav.state::<AppState>();
+                    *state.locked.lock().unwrap() || *state.modal_open.lock().unwrap()
+                };
+                if !gated && radar::signal_host_allowed(url, test_home_active()) {
                     if let Some(target) = extlink::parse_signal(url) {
                         if let Ok(parsed) = Url::parse(&target) {
                             open_external_system(&app_nav, &parsed);
@@ -3205,6 +3209,7 @@ async fn clean_up(app: AppHandle) -> Result<CleanupReport, String> {
             .lock()
             .unwrap()
             .forget(id);
+        forget_auto_approve(&app, id);
         record_activity(&app, "account-sleep", Some(id), "");
         if let Some(webview) = app.get_webview(&account_label(id)) {
             let _ = webview.close();
@@ -4471,7 +4476,12 @@ fn import_profile_inner(
                     existing.name
                 ));
             }
-            Some(existing) if target_profile_id.is_none() => Some(existing.id.clone()),
+            Some(existing)
+                if target_profile_id.is_none()
+                    || target_profile_id.as_deref() == Some(existing.id.as_str()) =>
+            {
+                Some(existing.id.clone())
+            }
             Some(existing) => {
                 // Same config already belongs to another profile
                 // that needs re-import; landing it on the explicit
@@ -5672,6 +5682,9 @@ async fn nav_action(app: AppHandle, action: String) -> Result<(), String> {
     let Some(account) = active_account else {
         return Err("No account is selected yet.".to_string());
     };
+    if account.sleeping {
+        return Err("This account is sleeping. Wake it first.".to_string());
+    }
     if !traffic_allowed {
         return Err(
             "Account pages are blocked until the route is verified. Use Try again or Use Direct."
