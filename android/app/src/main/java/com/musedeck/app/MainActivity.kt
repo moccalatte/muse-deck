@@ -17898,7 +17898,9 @@ class MainActivity : AppCompatActivity() {
         fun finish(result: WebViewLeakProbe?) {
             if (finished) return
             finished = true
-            isolationHandlers.remove(probe)?.remove()
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                isolationHandlers.remove(probe)?.remove()
+            }
             appliedIsolationScript.remove(probe)
             try {
                 probe.stopLoading()
