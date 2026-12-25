@@ -443,7 +443,8 @@ export function permissionArgs(
 
 /** Sidebar-hidden flag as stored ("1"/"0"); anything else = shown. */
 export function parseSideHidden(raw: unknown): boolean {
-  return raw === "1";
+  // Default hidden: chat gets the room; explicit "0" shows.
+  return raw !== "0";
 }
 /** Per-room open DM peer, keyed by entryKey. Damaged/foreign
  *  values drop instead of opening a DM with a garbage name. */
@@ -2957,14 +2958,14 @@ export function initRoomchat(
     const chip = (kind: string, label: string, on: boolean) =>
       `<button class="room-channel-chip${on ? " active" : ""}" type="button" ` +
       `data-channel="${kind}" aria-pressed="${on}">${esc(label)}</button>`;
-    bar.innerHTML =
-      chip("room", t("roomChannelRoom"), ch.kind === "room") +
-      (ch.kind === "dm"
-        ? chip("dm", t("roomChannelDm", { name: ch.peer }), true) +
+    // No Room pill eating a row: bar only exists inside a DM.
+    bar.innerHTML = ch.kind === "dm"
+      ? chip("room", t("roomChannelRoom"), false) +
+        chip("dm", t("roomChannelDm", { name: ch.peer }), true) +
           `<button class="room-channel-close" type="button" data-channel-close="1" ` +
           `aria-label="${esc(t("roomDmClose", { name: ch.peer }))}" ` +
           `title="${esc(t("roomDmClose", { name: ch.peer }))}">×</button>`
-        : "");
+      : "";
   }
   document.getElementById("room-channel-bar")
     ?.addEventListener("click", (ev) => {
@@ -6063,7 +6064,20 @@ export function initRoomchat(
     // Export/import sit in the chat head beside the title: as
     // their own row above the messages they ate a full line of
     // the room's height (Dre screenshot 2026-12-24, cramped).
-    chatCard.querySelector(".room-chat-head")?.appendChild(exportBar);
+    const menu = document.createElement("details");
+    menu.className = "room-head-menu";
+    const menuBtn = document.createElement("summary");
+    menuBtn.className = "mini-btn";
+    menuBtn.textContent = "⋯";
+    menuBtn.setAttribute("aria-label", t("roomHeadMenu"));
+    menu.appendChild(menuBtn);
+    menu.appendChild(exportBar);
+    menu.addEventListener("click", (ev) => {
+      if ((ev.target as HTMLElement).closest("button")) {
+        menu.removeAttribute("open");
+      }
+    });
+    chatCard.querySelector(".room-chat-head")?.appendChild(menu);
     chatCard.insertBefore(importPreview, $("room-messages"));
     chatCard.appendChild(importInput);
   }
@@ -6429,33 +6443,7 @@ export function initRoomchat(
   });
 
   // Scenario starters fill (never send, never overwrite a draft).
-  const renderScenarios = () => {
-    const lang = getUiLanguage() === "id" ? "id" : "en";
-    $("room-scenarios").innerHTML =
-      `<span class="note">${esc(t("roomScenarios"))}</span>` +
-      ROOM_SCENARIOS.map((sc) =>
-        `<button class="mini-btn" type="button" data-scenario="${sc.id}">${esc(sc.label[lang])}</button>`,
-      ).join("");
-    renderComposer();
-  };
-  $("room-scenarios").addEventListener("click", (ev) => {
-    const btn = (ev.target as HTMLElement)
-      .closest<HTMLButtonElement>("[data-scenario]");
-    if (!btn || btn.disabled) return;
-    const lang = getUiLanguage() === "id" ? "id" : "en";
-    const sc = ROOM_SCENARIOS.find((x) => x.id === btn.dataset.scenario);
-    if (!sc) return;
-    const field = $("room-input") as HTMLTextAreaElement;
-    field.value = field.value.trim()
-      ? `${field.value.trimEnd()}\n${sc.text[lang]}` : sc.text[lang];
-    fitComposer();
-    field.focus();
-    const bracket = field.value.indexOf("[");
-    if (bracket >= 0) {
-      field.setSelectionRange(bracket,
-        field.value.indexOf("]", bracket) + 1);
-    }
-  });
+  const renderScenarios = () => { renderComposer(); };
   $("room-quote-cancel").addEventListener("click", () => {
     replyTo = null;
     renderComposer();
@@ -6660,11 +6648,8 @@ export function initRoomchat(
       toggle.textContent = t("roomPanelToggle");
       toggle.addEventListener("click", () => setDrawer(!drawerOpen));
       head.appendChild(toggle);
-      const strip = document.createElement("div");
-      strip.id = "room-status-strip";
-      strip.className = "room-status-strip";
-      strip.setAttribute("role", "status");
-      head.after(strip);
+      // No status-strip row (connected/mode/turn): that info
+      // lives in the one-line header summary / drawer.
       const drawer = document.createElement("div");
       drawer.id = "room-member-drawer";
       drawer.className = "room-member-drawer hidden";
@@ -6680,7 +6665,7 @@ export function initRoomchat(
       });
       closeRow.appendChild(closeBtn);
       drawer.appendChild(closeRow);
-      strip.after(drawer);
+      head.after(drawer);
       document.addEventListener("keydown", (e) => {
         if (e.key === "Escape" && drawerOpen &&
             document.getElementById("room-create-modal-backdrop")

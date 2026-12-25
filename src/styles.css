@@ -1349,3 +1349,16 @@ html[data-theme="dark"] .room-msg-name { color: hsl(var(--agent-hue, 210) 75% 72
   .room-msg { max-width: 94%; }
   .room-mention-popup { left: 8px; bottom: 70px; }
 }
+
+/* Room overhaul: one-line header, chat owns the height. */
+.room-chat-card { height: calc(100vh - 104px); height: calc(100dvh - 104px); padding: 8px 12px; }
+.room-chat-head { flex-wrap: nowrap; align-items: center; padding-bottom: 6px; gap: 8px; }
+.room-chat-head-main { flex: 1 1 auto; display: flex; align-items: center; gap: 10px; min-width: 0; }
+.room-chat-head-main h3 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.room-members { margin-top: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 0; }
+.room-head-menu { position: relative; flex: none; }
+.room-head-menu summary { list-style: none; cursor: pointer; min-height: 27px; padding: 3px 10px; }
+.room-head-menu summary::-webkit-details-marker { display: none; }
+.room-head-menu .room-export-bar { position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; flex-direction: column; align-items: stretch; background: var(--surface); border: 1px solid var(--hairline); border-radius: 10px; padding: 6px; box-shadow: var(--shadow-float); }
+.room-preset-row{display:flex;flex-wrap:wrap;gap:5px;align-items:center;padding-top:6px}
+.room-status-strip { display: none; }

@@ -512,7 +512,7 @@
             </select>
             <p class="note hidden" id="room-ai-agent-hint" data-i18n="roomAiAgentHint">For an agent with its own tools/memory: copy one setup text and paste it into that agent once; it then stands by itself via the roomchat CLI (wait/check).</p>
             <div id="room-ai-endpoint-fields">
-              <div class="room-scenarios">
+              <div class="room-preset-row">
                 <button class="mini-btn" type="button" data-ai-preset="local" data-i18n="roomAiPresetLocal">Local (this machine)</button>
                 <button class="mini-btn" type="button" data-ai-preset="lan" data-i18n="roomAiPresetLan">LAN (another machine at home)</button>
                 <button class="mini-btn" type="button" data-ai-preset="cloud" data-i18n="roomAiPresetCloud">Cloud (hosted API)</button>
@@ -600,7 +600,6 @@
             </div>
             <button id="room-attach-remove" class="btn btn-secondary" type="button" data-i18n="roomMediaRemove">Remove</button>
           </div>
-          <div id="room-scenarios" class="room-scenarios"></div>
           <div id="room-quote-chip" class="room-quote-chip hidden">
             <span id="room-quote-text"></span>
             <button id="room-quote-cancel" class="mini-btn" type="button" data-i18n="roomReplyCancel">Cancel reply</button>
@@ -611,7 +610,7 @@
             <textarea id="room-input" rows="1" data-i18n-placeholder="roomInputPlaceholder" placeholder="Message the room… (Enter to send, Shift+Enter for a new line)"></textarea>
             <button id="room-send" class="btn btn-primary" type="button" data-i18n="roomSend">Send to room</button>
           </div>
-          <p class="note room-attach-hint" data-i18n="roomAttachHint">Each file max 25 MB (images 8 MB). Bigger file? Ask the agent to put it in a new side chat in its own account and post the side-chat link card here, or put it in Drive and send the link instead. Only room members can see attachments.</p>
+          <p class="note room-attach-hint hidden" data-i18n="roomAttachHint">Each file max 25 MB (images 8 MB). Bigger file? Ask the agent to put it in a new side chat in its own account and post the side-chat link card here, or put it in Drive and send the link instead. Only room members can see attachments.</p>
         </section>
       </div>
 

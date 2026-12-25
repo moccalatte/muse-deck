@@ -395,6 +395,7 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   roomHeadReady: { en: "{count} ready", id: "{count} siap balas" },
   roomHeadPolling: { en: "{count} polling", id: "{count} polling" },
   roomHeadOffline: { en: "{count} offline", id: "{count} offline" },
+  roomHeadMenu: { en: "Room menu (export / import)", id: "Menu room (ekspor / impor)" },
   roomPanelToggle: { en: "Members & tasks", id: "Member & tugas" },
   roomPanelClose: { en: "Close panel", id: "Tutup panel" },
   roomStripMode: { en: "Mode: {mode}", id: "Mode: {mode}" },

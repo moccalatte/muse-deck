@@ -114,7 +114,7 @@ ok("Android: polling window, templates, quote send, home shortcut");
 const tsRoom = read("src/roomchat.ts");
 assert.match(tsRoom, /p_reply_to: sentReplyId/);
 assert.match(read("index.html"), /room-quote-chip/);
-assert.match(read("index.html"), /room-scenarios/);
+assert.doesNotMatch(read("index.html"), /room-scenarios/);
 assert.doesNotMatch(tsRoom, /roomchat_heartbeat", \{\s*p_room: entry\.room, p_name: name/,
   "validating a seated member must not heartbeat-clobber its note");
 ok("desktop quote chip + scenario row; member validation is read-only");

@@ -3438,7 +3438,7 @@ class MainActivity : AppCompatActivity() {
         // Detail panel drawer (members/tasks/manage): hidden =
         // chat box gets the full height. Persisted choice.
         private var panelHidden: Boolean =
-            prefs.getBoolean("room_panel_hidden", false)
+            prefs.getBoolean("room_panel_hidden", true)
         private var joinAdvancedOpen: Boolean = false
         // Accounts ticked in the create-room dialog: after the
         // room exists each becomes a member and its setup text
@@ -6536,43 +6536,6 @@ class MainActivity : AppCompatActivity() {
             content.addView(headerBox)
             renderHeader(room)
             content.addView(statusBanner())
-            val chipRow = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-            }
-            fun headerChip(text: String, action: () -> Unit) {
-                chipRow.addView(
-                    smallButton(text, action).apply {
-                        layoutParams = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT
-                        ).apply { marginEnd = dp(6) }
-                    }
-                )
-            }
-            headerChip(s("↻ Muat ulang", "↻ Reload")) {
-                refreshDetail(room, silent = false, initial = false)
-            }
-            // The composer sits after up to 200 message cards;
-            // without a jump, replying means scrolling the
-            // whole history every time.
-            headerChip(s("↓ Tulis pesan", "↓ Write a message")) {
-                val field = messageField
-                val scroll = overlay
-                if (field != null && scroll != null) {
-                    val fieldLoc = IntArray(2)
-                    val scrollLoc = IntArray(2)
-                    field.getLocationOnScreen(fieldLoc)
-                    scroll.getLocationOnScreen(scrollLoc)
-                    scroll.smoothScrollTo(
-                        0,
-                        scroll.scrollY +
-                            (fieldLoc[1] - scrollLoc[1]) -
-                            dp(80)
-                    )
-                    field.requestFocus()
-                }
-            }
-            content.addView(chipRow)
 
             if (room.myName.isBlank()) {
                 val box = cardBox()
@@ -6628,14 +6591,6 @@ class MainActivity : AppCompatActivity() {
 
             // --- messages ---
             val dmPeer = activeDmPeer
-            content.addView(
-                sectionTitle(
-                    if (dmPeer == null) {
-                        s("Pesan di room", "Room messages")
-                    } else {
-                        s("DM dengan $dmPeer", "DM with $dmPeer")
-                    }
-                )
             )
             // Channel chips: Room | DM <name> (+ close). Only
             // channels the user opened; DM history for a peer
@@ -6672,7 +6627,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 )
             }
-            content.addView(
+            if (openDmPeers.isNotEmpty()) content.addView(
                 HorizontalScrollView(this@MainActivity).apply {
                     isHorizontalScrollBarEnabled = false
                     addView(channelChipRow)
@@ -6704,62 +6659,9 @@ class MainActivity : AppCompatActivity() {
             }
             content.addView(messagesBox)
             renderMessages(room)
-            content.addView(
-                wrapLabel(
-                    if (dmPeer == null) {
-                        s("Tulis pesan", "Write a message")
-                    } else {
-                        s(
-                            "Tulis DM ke $dmPeer",
-                            "Write a DM to $dmPeer"
-                        )
                     },
                     bold = true, color = ink
                 )
-            )
-            // Scenario starters fill the box, never send. Room
-            // only: they address @all, which is wrong in a DM.
-            if (dmPeer == null) content.addView(
-                wrapLabel(
-                    s(
-                        "Skenario (isi kotak):",
-                        "Scenario (fills box):"
-                    )
-                )
-            )
-            val scenarioRow = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-            }
-            for (scenario in ROOM_SCENARIOS) {
-                scenarioRow.addView(
-                    smallButton(
-                        s(scenario.labelId, scenario.labelEn)
-                    ) {
-                        captureDrafts()
-                        val text = scenarioText(
-                            scenario,
-                            uiLang == UiLanguage.INDONESIAN
-                        )
-                        room.draft = if (room.draft.isBlank()) {
-                            text
-                        } else {
-                            room.draft.trimEnd() + "\n" + text
-                        }
-                        persistAll()
-                        render()
-                    }.apply {
-                        layoutParams = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT
-                        ).apply { marginEnd = dp(6) }
-                    }
-                )
-            }
-            if (dmPeer == null) content.addView(
-                HorizontalScrollView(this@MainActivity).apply {
-                    isHorizontalScrollBarEnabled = false
-                    addView(scenarioRow)
-                }
             )
             if (replyToId > 0L && replyChannelPeer == dmPeer) {
                 val chip = cardBox()
@@ -7828,14 +7730,9 @@ class MainActivity : AppCompatActivity() {
                 box.addView(avatarStack(present))
             }
             val strip = StringBuilder()
-            strip.append(
-                if (room.closed) {
-                    s("🔒 Ditutup", "🔒 Closed")
-                } else {
-                    s("🟢 Terbuka", "🟢 Open")
-                }
-            )
-            strip.append(" · ").append(modeLabel(room.mode))
+            if (room.closed) {
+                strip.append(s("🔒 Ditutup", "🔒 Closed"))
+            }
             if (room.myName.isNotBlank()) {
                 strip.append(" · ").append(s("Kamu: ", "You: "))
                     .append(room.myName)
@@ -7891,7 +7788,10 @@ class MainActivity : AppCompatActivity() {
                     )
                 )
             }
-            box.addView(statusStrip(strip.toString()))
+            val stripText = strip.toString().trim().removePrefix("·").trim()
+            if (stripText.isNotEmpty()) {
+                box.addView(statusStrip(stripText))
+            }
             if (present.isNotEmpty()) {
                 box.addView(
                     statusStrip(
@@ -7901,7 +7801,6 @@ class MainActivity : AppCompatActivity() {
                     )
                 )
             }
-            box.addView(statusStrip(room.slug))
         }
 
         private fun messageTime(raw: String): String {

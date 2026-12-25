@@ -241,11 +241,11 @@ assert.ok(/@media \(max-width: 900px\)[\s\S]*?\.room-rail \{[^}]*flex-direction:
   "narrow window: rail becomes a horizontal strip");
 // 3 header + 6 strip/drawer
 for (const s of ["room-avatar-stack", "room-head-summary",
-  "room-status-strip", "room-panel-toggle", "room-member-drawer"]) {
+  "room-panel-toggle", "room-member-drawer"]) {
   assert.ok(src.includes(s), `${s} wired`);
 }
 assert.ok(css.includes(".room-avatar-stack"), "stack styled");
-assert.ok(css.includes(".room-status-strip"), "strip styled");
+assert.ok(css.includes(".room-head-menu"), "head menu styled");
 assert.ok(css.includes(".room-member-drawer"), "drawer styled");
 // 4 composer
 for (const s of ["room-composer-target", "room-mention-popup",
