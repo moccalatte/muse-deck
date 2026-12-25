@@ -6591,7 +6591,6 @@ class MainActivity : AppCompatActivity() {
 
             // --- messages ---
             val dmPeer = activeDmPeer
-            )
             // Channel chips: Room | DM <name> (+ close). Only
             // channels the user opened; DM history for a peer
             // opens from that member's DM button.
@@ -6659,10 +6658,6 @@ class MainActivity : AppCompatActivity() {
             }
             content.addView(messagesBox)
             renderMessages(room)
-                    },
-                    bold = true, color = ink
-                )
-            )
             if (replyToId > 0L && replyChannelPeer == dmPeer) {
                 val chip = cardBox()
                 chip.addView(
