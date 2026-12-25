@@ -3445,6 +3445,9 @@ class MainActivity : AppCompatActivity() {
         // is auto-invited into that account's chat (draft-empty
         // only, honest per-account result). Snapshot at tap time.
         private var createAccountIds: List<String> = emptyList()
+        // Accounts ticked in an existing room's Who-joins list.
+        // Ticking only selects; the Auto-send button sends.
+        private var joinSelectedIds: Set<String> = emptySet()
         // Mention picker re-entrancy: applying a mention rewrites
         // the composer, which must not re-open the picker.
         private var applyingMention: Boolean = false
@@ -7197,6 +7200,121 @@ class MainActivity : AppCompatActivity() {
                     roomNotifyModeDialog(room)
                 }
             )
+            // --- who joins: tick selects, button auto-sends ---
+            if (room.myRole == "owner" && accounts.isNotEmpty()) {
+                panelBox.addView(sectionTitle(s(
+                    "Siapa yang ikut room ini?",
+                    "Who joins this room?"
+                )))
+                panelBox.addView(wrapLabel(s(
+                    "Centang akun untuk memilih member, lalu tekan Auto-kirim — setup masuk ke chat utama tiap akun, tanpa salin-tempel. Salah centang aman, belum terkirim apa pun. Salin teks setup hanya cadangan bila gagal.",
+                    "Tick accounts to choose members, then press Auto-send — setup goes to each main chat, no copy-paste. A wrong tick is safe; nothing sends yet. Copying setup text is only a fallback if sending fails."
+                )))
+                val joinNames = uniqueMemberNames(
+                    accounts.map { it.name }, room.myName
+                )
+                for ((index, account) in accounts.withIndex()) {
+                    val memberName = joinNames.getOrElse(index) { "" }
+                    val already = memberName.isNotEmpty() &&
+                        room.memberTokens[memberName]
+                            .orEmpty().isNotEmpty()
+                    val check = CheckBox(this@MainActivity).apply {
+                        text = account.name +
+                            (if (already) {
+                                s(" (sudah member)", " (already a member)")
+                            } else {
+                                ""
+                            }) +
+                            (if (account.sleeping) {
+                                s(" (tidur)", " (sleeping)")
+                            } else {
+                                ""
+                            })
+                        textSize = 16f
+                        setTextColor(ink)
+                        minHeight = dp(48)
+                        isChecked = account.id in joinSelectedIds
+                        isEnabled = memberName.isNotEmpty() &&
+                            memberName != room.myName
+                    }
+                    check.setOnCheckedChangeListener { _, ticked ->
+                        joinSelectedIds = if (ticked) {
+                            joinSelectedIds + account.id
+                        } else {
+                            joinSelectedIds - account.id
+                        }
+                    }
+                    panelBox.addView(check)
+                }
+                panelBox.addView(fullButton(s(
+                    "⚡ Auto-kirim ke akun tercentang",
+                    "⚡ Auto-send to ticked accounts"
+                )) {
+                    val selected = accounts.filter {
+                        it.id in joinSelectedIds
+                    }
+                    if (selected.isEmpty()) {
+                        setStatus(s(
+                            "✗ Belum ada akun tercentang. Centang dulu, lalu tekan Auto-kirim.",
+                            "✗ No account ticked yet. Tick one first, then press Auto-send."
+                        ), error = true)
+                        return@fullButton
+                    }
+                    if (!beginBusy()) return@fullButton
+                    val names = uniqueMemberNames(
+                        accounts.map { it.name }, room.myName
+                    )
+                    val nameOf = accounts.mapIndexed { i, a ->
+                        a.id to names.getOrElse(i) { "" }
+                    }.toMap()
+                    val existing = selected.filter {
+                        room.memberTokens[nameOf[it.id]]
+                            .orEmpty().isNotEmpty()
+                    }
+                    val fresh = selected.filter {
+                        room.memberTokens[nameOf[it.id]]
+                            .orEmpty().isEmpty()
+                    }
+                    val lines = mutableListOf<String>()
+                    fun finishExisting() {
+                        if (fresh.isNotEmpty()) {
+                            if (lines.isNotEmpty()) {
+                                setStatus(lines.joinToString("\n"))
+                            }
+                            autoInviteAccounts(room, fresh)
+                        } else {
+                            endBusy()
+                            setStatus(lines.joinToString("\n"))
+                            render()
+                        }
+                    }
+                    fun stepExisting(i: Int) {
+                        if (i >= existing.size) {
+                            finishExisting()
+                            return
+                        }
+                        val account = existing[i]
+                        val memberName = nameOf[account.id].orEmpty()
+                        val link = buildInviteLink(
+                            room.slug, memberName,
+                            room.memberTokens[memberName].orEmpty(),
+                            effectiveUrl(room), effectiveAnon(room),
+                            room.title
+                        )
+                        injectInviteIntoAccount(
+                            account, setupTextBoth(memberName, link)
+                        ) { line, _ ->
+                            lines.add(line)
+                            stepExisting(i + 1)
+                        }
+                    }
+                    setStatus(s(
+                        "Mengirim setup ke ${selected.size} akun tercentang…",
+                        "Sending setup to ${selected.size} ticked accounts…"
+                    ))
+                    stepExisting(0)
+                })
+            }
             // --- members ---
             panelBox.addView(sectionTitle(s("Anggota", "Members")))
             panelBox.addView(
@@ -7204,14 +7322,9 @@ class MainActivity : AppCompatActivity() {
                     s(
                         "● siap balas · ◔ cek berkala (bisa telat) · ◑ mendengarkan, belum tentu balas · ◍ standby macet · ◐ online, belum standby · ○ offline. " +
                             "Online saja belum berarti pasti membalas. " +
-                            "Salin teks setup anggota " +
-                            "di Pilihan lanjutan, tempel sekali ke " +
-                            "akun itu.",
+                            "Centang akun di atas lalu tekan Auto-kirim; salin teks setup di Pilihan lanjutan hanya cadangan.",
                         "● ready · ◔ checks periodically (may lag) · ◑ listening, may not reply · ◍ standby stuck · ◐ online, not on standby · ○ offline. " +
-                            "Online alone does not guarantee a reply. Copy a " +
-                            "member's setup text under Advanced " +
-                            "options and paste it into that " +
-                            "account once."
+                            "Online alone does not guarantee a reply. Tick accounts above, then press Auto-send; copying setup text under Advanced options is only a fallback."
                     )
                 )
             )

@@ -64,7 +64,7 @@ ok("invite .txt/.env agree on the mode");
 
 // UI: exactly one setup copy button and one AI add button.
 assert.doesNotMatch(src, /data-setup-mode/, "no Fast/Saver choice buttons");
-assert.match(src, /roomSetupCopyBoth/);
+assert.match(src, /roomAutoInviteSend/); assert.match(src, /roomAutoInviteCopyFallback/);
 assert.doesNotMatch(html, /room-ai-add-(fast|saver)/);
 assert.match(html, /id="room-ai-add"/);
 assert.doesNotMatch(src, /room-ai-add-(fast|saver)/);

@@ -6149,6 +6149,12 @@ export function initRoomchat(
       ? t("roomSetupOn", { names: bridgeNames(entry) })
       : t("roomSetupOff"));
   }
+  // Per room+account auto-invite outcome, so the tick card can
+  // say sent/failed honestly instead of always offering copy.
+  const autoInviteState = new Map<string,
+    { state: "sending" | "sent" | "failed"; reason: string }>();
+  const autoInviteKey = (entry: RoomEntry, id: string) =>
+    `${entry.room}:${id}`;
   let bridgeSig = "";
   function renderBridge() {
     const entry = active();
@@ -6159,7 +6165,8 @@ export function initRoomchat(
     const blocked = !entry || nonOwner || isClosed();
     const sig = JSON.stringify([entry?.room, cfg.accountIds, blocked,
       getUiLanguage(), getAccounts().map((x) => [x.id, x.name, x.sleeping]),
-      entry ? cfg.accountIds.map((id) => entry.links[cfg.memberNames[id] || ""]) : []]);
+      entry ? cfg.accountIds.map((id) => entry.links[cfg.memberNames[id] || ""]) : [],
+      entry ? cfg.accountIds.map((id) => autoInviteState.get(autoInviteKey(entry, id))) : []]);
     if (sig === bridgeSig) return;
     bridgeSig = sig;
     const seenNames = new Set<string>();
@@ -6171,9 +6178,20 @@ export function initRoomchat(
       const note = duplicate ? ` (${t("roomBridgeDuplicate")})`
         : acct.sleeping ? ` (${t("roomBridgeSleeping")})` : "";
       const link = entry?.links[memberName] || "";
+      const invite = entry ? autoInviteState.get(autoInviteKey(entry, acct.id)) : undefined;
       const card = checked && link
-        ? `<div class="room-setup-card"><p class="note">${esc(t("roomSetupChoice", { name: acct.name }))}</p>` +
-          `<button class="btn btn-primary" type="button" data-setup-copy="${esc(acct.id)}">${esc(t("roomSetupCopyBoth"))}</button></div>`
+        ? invite?.state === "sending"
+          ? `<div class="room-setup-card"><p class="note">${esc(t("roomAutoInviteSending", { name: acct.name }))}</p></div>`
+          : invite?.state === "sent"
+            ? `<div class="room-setup-card"><p class="note">${esc(t("roomAutoInviteSentOne", { name: acct.name }))}</p>` +
+              `<button class="mini-btn" type="button" data-setup-copy="${esc(acct.id)}">${esc(t("roomAutoInviteCopyFallback"))}</button></div>`
+            : invite?.state === "failed"
+              ? `<div class="room-setup-card"><p class="note">${esc(t("roomAutoInviteFailedOne", { name: acct.name, reason: invite.reason }))}</p>` +
+                `<button class="btn btn-primary" type="button" data-setup-resend="${esc(acct.id)}">${esc(t("roomAutoInviteResend"))}</button> ` +
+                `<button class="mini-btn" type="button" data-setup-copy="${esc(acct.id)}">${esc(t("roomAutoInviteCopyFallback"))}</button></div>`
+              : `<div class="room-setup-card"><p class="note">${esc(t("roomSetupChoice", { name: acct.name }))}</p>` +
+                `<button class="btn btn-primary" type="button" data-setup-resend="${esc(acct.id)}">${esc(t("roomAutoInviteSend"))}</button> ` +
+                `<button class="mini-btn" type="button" data-setup-copy="${esc(acct.id)}">${esc(t("roomAutoInviteCopyFallback"))}</button></div>`
         : checked ? `<div class="room-setup-card"><p class="note">${esc(t("roomSetupPreparing"))}</p></div>` : "";
       return `<div><label class="room-bridge-row"><input type="checkbox" data-bridge-account="${esc(acct.id)}"` +
         `${checked ? " checked" : ""}${disabled ? " disabled" : ""}> ${esc(acct.name)}${note}</label>${card}</div>`;
@@ -6193,7 +6211,35 @@ export function initRoomchat(
     });
     return bridgeMutating;
   }
-  async function seatAccount(entry: RoomEntry, accountId: string) {
+  async function autoSendSetup(entry: RoomEntry, accountId: string) {
+    const account = getAccounts().find((x) => x.id === accountId);
+    if (!account) return;
+    const name = bridgeNameFor(entry, account.name, account.id);
+    const link = entry.links[name] || "";
+    const key = autoInviteKey(entry, accountId);
+    if (!link) {
+      autoInviteState.set(key, { state: "failed", reason: t("roomSetupPreparing") });
+      bridgeSig = ""; renderBridge(); return;
+    }
+    autoInviteState.set(key, { state: "sending", reason: "" });
+    bridgeSig = ""; renderBridge();
+    bridgeStatus(t("roomAutoInviteSending", { name: account.name }));
+    const outcome = await runAutoInvite(window, [{ accountId,
+      text: setupInstruction(name, link, getUiLanguage(), "both") }]);
+    if (outcome.invited.includes(accountId)) {
+      autoInviteState.set(key, { state: "sent", reason: "" });
+      announce(t("roomAutoInviteSentOne", { name: account.name }));
+    } else {
+      const f = outcome.failed.find((x) => x.id === accountId);
+      const reason = f?.code === "not-verified"
+        ? t("roomAutoInviteUnverified", { count: 1 })
+        : (f?.error || f?.code || outcome.status);
+      autoInviteState.set(key, { state: "failed", reason });
+      announce(t("roomAutoInviteFailedOne", { name: account.name, reason }));
+    }
+    bridgeSig = ""; renderBridge();
+  }
+  async function seatAccount(entry: RoomEntry, accountId: string, autoSend = false) {
     const account = getAccounts().find((x) => x.id === accountId);
     if (!account) return;
     bridgeStatus(t("roomBridgePreparing", { name: account.name }));
@@ -6204,6 +6250,7 @@ export function initRoomchat(
     announce(ensured.rotatedExisting
       ? t("roomSetupRotated", { name: account.name })
       : t("roomSetupAdded", { name: account.name }));
+    if (autoSend) await autoSendSetup(entry, accountId);
   }
   async function unseatAccount(entry: RoomEntry, accountId: string) {
     const account = getAccounts().find((x) => x.id === accountId);
@@ -6219,6 +6266,7 @@ export function initRoomchat(
       }
     }
     const accountIds = cfg.accountIds.filter((id) => id !== accountId);
+    autoInviteState.delete(autoInviteKey(entry, accountId));
     saveBridge(entry, { ...cfg, accountIds, on: accountIds.length > 0 });
     if (account) announce(t("roomBridgeRemoved", { name: account.name }));
   }
@@ -6248,6 +6296,14 @@ export function initRoomchat(
     });
   });
   $("room-bridge-accounts").addEventListener("click", (ev) => {
+    const resend = (ev.target as HTMLElement).closest<HTMLElement>("[data-setup-resend]");
+    const entry0 = active();
+    if (resend && entry0) {
+      void bridgeMutate(async () => {
+        await autoSendSetup(entry0, resend.dataset.setupResend || "");
+      });
+      return;
+    }
     const btn = (ev.target as HTMLElement).closest<HTMLElement>("[data-setup-copy]");
     const entry = active();
     if (!btn || !entry) return;
