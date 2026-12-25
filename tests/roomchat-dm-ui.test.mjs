@@ -104,8 +104,8 @@ const rc = await import(pathToFileURL(join(dir, "roomchat.mjs")).href);
 {
   assert.equal(rc.parseSideHidden("1"), true);
   assert.equal(rc.parseSideHidden("0"), false);
-  assert.equal(rc.parseSideHidden(null), false);
-  assert.equal(rc.parseSideHidden("garbage"), false);
+  assert.equal(rc.parseSideHidden(null), true, "absent = default hidden");
+  assert.equal(rc.parseSideHidden("garbage"), true, "garbage = default hidden");
   assert.deepEqual(rc.normalizeDmChannelStore({
     "room-x\nDre": "Alpha", "": "Beta", "room-y\nDre": "",
     "room-z\nDre": 42, "room-w\nDre": "x".repeat(65),

@@ -47,7 +47,8 @@ for (const [fn, sig] of [
        .test(schema));
 }
 
-const binDir = readdirSync("/usr/lib/postgresql", { withFileTypes: true })
+const binDir = (existsSync("/usr/lib/postgresql")
+  ? readdirSync("/usr/lib/postgresql", { withFileTypes: true }) : [])
   .filter((d) => d.isDirectory()).map((d) => d.name).sort()
   .map((v) => `/usr/lib/postgresql/${v}/bin`)
   .filter((d) => existsSync(join(d, "initdb"))).pop();
