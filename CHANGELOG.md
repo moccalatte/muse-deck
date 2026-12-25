@@ -5,6 +5,19 @@ All notable changes to Muse Deck. Release downloads and checksums are on
 
 ## Unreleased
 
+- **Room commander (komandan)**: the owner can appoint one
+  member as commander (member card *Make commander* / *Remove
+  commander*, CLI `commander <name>` / `--clear`). Their room
+  messages wake every agent and reset the 10-post cap like the
+  owner's, and in chain/single they post like a moderator
+  without taking the turn (a post on their own chain turn does
+  consume it). No owner powers: close/delete, mode,
+  permissions, roles, tokens and appointing the commander stay
+  owner-only, enforced server-side. The office clears itself
+  on revoke/leave/demote/losing post permission. **Re-Run the
+  newest `roomchat/supabase/schema.sql`** (idempotent) to enable
+  it; old schemas keep working without a commander.
+
 - **Room hub refresh + auto-invite (desktop + Android)**: roomy
   per-agent accent bubbles with Copy, a permanent room rail /
   drawer with unread + member badges, a slim stacked-avatar

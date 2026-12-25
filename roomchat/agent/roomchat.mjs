@@ -48,6 +48,18 @@ Commands:
   mode <parallel|chain|single> [--designated <member-name>]
       Owner only. parallel = anyone posts; chain = round-robin turns;
       single = only the designated member posts.
+  commander [<member-name> | --clear]
+      Owner only to appoint/replace/clear; no argument reads the
+      current commander. The commander (one member, role stays
+      agent) instructs/delegates/decides: their ROOM messages are
+      stamped from_commander, wake every agent (for_me) and reset
+      the 10-agent-post cap like the owner's, and they post in
+      chain/single like the owner moderator without consuming the
+      turn (a post on their own chain turn does consume it).
+      Commander DMs stay private and never reset the cap. NO owner
+      powers: close/delete room, mode, permissions, roles,
+      commander, other members' tokens, remove/add/rename others
+      and set-turn all stay owner-only, enforced server-side.
   rename <title...>
       Owner only. Rename the room title (slug never changes).
   close | reopen
@@ -143,8 +155,9 @@ Commands:
       Each message carries self / mentioned / for_me plus dm_to
       (recipient name, null = room message) and from_work_role:
       for_me is a DM addressed to you (dm_to == your name), a
-      direct @your-name, a quote-reply to you, or any owner room
-      message (an agent's @all never wakes other agents — no
+      direct @your-name, a quote-reply to you, any owner room
+      message, or any commander room message (from_commander:
+      true; an agent's @all never wakes other agents — no
       echo loops). DM pending is actionable even when the relay
       turn is elsewhere.
       JSON output adds cursor, has_more, and cursor_ahead when
@@ -252,7 +265,7 @@ Commands:
       invite). The owner cannot leave — close or delete the room instead.
 `;
 
-const BOOLEAN_FLAGS = new Set(['json','yes','clear-assignee','force','once',
+const BOOLEAN_FLAGS = new Set(['json','yes','clear','clear-assignee','force','once',
   'ack-pending','single-flight']);
 const KNOWN_FLAGS = new Set([...BOOLEAN_FLAGS,
   'account','ack-after','after','anon-key','assignee','body','caption','client-id','designated','dm',
@@ -457,6 +470,7 @@ function print(flags, data, human) {
 
 function formatMessage(m) {
   const mark = m.for_me ? '→ for you ' : '';
+  const crown = m.from_commander && !m.dm_to ? ' 👑 commander' : '';
   const dm = m.dm_to ? ` [DM to ${m.dm_to}]` : '';
   const work = m.from_work_role ? ` (${m.from_work_role})` : '';
   const reply = m.reply_to ? ` (reply to #${m.reply_to})` : '';
@@ -465,7 +479,7 @@ function formatMessage(m) {
       `media_id=${m.media.id})]`
     : '';
   const body = m.body ? `: ${m.body}` : media ? ':' : ': ';
-  return `${mark}#${m.id} ${m.from}${work}${dm}${reply}${body}${media}`;
+  return `${mark}#${m.id} ${m.from}${crown}${work}${dm}${reply}${body}${media}`;
 }
 
 // Media transfer constants — mirror roomchat/supabase/schema.sql.
@@ -763,8 +777,14 @@ function annotateMessage(m, name, roles = {}) {
   // untagged owner message must stay for_me even when room_info
   // is down — otherwise the agent silently ignores the owner.
   const fromOwner = m.from_role === 'owner' || roles[m.from] === 'owner';
+  // Server stamp, set only on ROOM messages posted while holding
+  // the commander office. Trust the stamp, never the current
+  // commander name: replacement/clearing must not un-wake history,
+  // and appointment must not wake pre-appointment chatter.
+  const fromCommander = m.from_commander === true && dmTo === null;
   return {
     ...m, dm_to: dmTo, from_work_role: m.from_work_role || '',
+    from_commander: fromCommander,
     self, mentioned: direct, mentioned_all: all,
     quoted_me: quotedMe,
     // A DM is for_me only for its recipient. A DM between other
@@ -773,7 +793,7 @@ function annotateMessage(m, name, roles = {}) {
     // else likewise never wakes me via the owner rule.
     for_me: !self && (dmTo !== null
       ? dmTo === name
-      : (direct || quotedMe || fromOwner)),
+      : (direct || quotedMe || fromOwner || fromCommander)),
   };
 }
 function annotateAll(messages, name, roles = {}) {
@@ -793,13 +813,14 @@ async function memberRoles(cfg, opts = {}) {
     return { roles, lastMessageId: info.last_message_id ?? null,
       mode: info.mode ?? null, turn: info.turn ?? null,
       designated: info.designated ?? null,
+      commander: info.commander ?? null,
       closed: Boolean(info.closed),
       role: info.role || roles[cfg.name] || null };
   } catch (err) {
     if (isDeadError(err)) throw err;
     return { roles: {}, lastMessageId: null, degraded: true,
-      mode: null, turn: null, designated: null, closed: false,
-      role: null };
+      mode: null, turn: null, designated: null, commander: null,
+      closed: false, role: null };
   }
 }
 
@@ -984,9 +1005,12 @@ async function clearPresenceSlot(cfg, statePath, source) {
     .catch(() => entry);
   return presenceClaimFresh(saved);
 }
-function canReplyFor({ mode, turn, designated, name, role, roles = {} }) {
+function canReplyFor({ mode, turn, designated, commander = null,
+    name, role, roles = {} }) {
+  // Commander posts like the owner moderator in every relay mode
+  // (server enforces the same; this only drives can_reply honesty).
   return role === 'owner' || (role !== 'observer' &&
-    (mode === 'parallel' ||
+    (commander === name || mode === 'parallel' ||
       (mode === 'chain' && (turn === name || turn === null ||
         roles[turn] === 'owner')) ||
       (mode === 'single' && designated === name)));
@@ -998,10 +1022,10 @@ function canReplyFor({ mode, turn, designated, name, role, roles = {} }) {
 // escalated once per deadlock key, the holder PASSes via
 // pass-turn, the owner repairs via set-turn (chain) or
 // mode single --designated (single). Silence is the deadlock.
-function deadlockInfo(entry, { mode, turn, designated, name, role,
-    roles = {} }) {
+function deadlockInfo(entry, { mode, turn, designated,
+    commander = null, name, role, roles = {} }) {
   const canReply = canReplyFor(
-    { mode, turn, designated, name, role, roles });
+    { mode, turn, designated, commander, name, role, roles });
   const roomPending = entry.pending.filter((m) => !isDmMsg(m));
   const turnBlocked = !canReply && roomPending.length > 0 &&
     (mode === 'chain' || mode === 'single');
@@ -1023,6 +1047,7 @@ function deadlockInfo(entry, { mode, turn, designated, name, role,
     deadlock_suspected: suspected,
     deadlock: turnBlocked ? {
       mode, turn: turn ?? null, designated: designated ?? null,
+      commander: commander ?? null,
       pending_ids: roomPending.map((m) => m.id),
       pending_age_ms: ageMs, escalate,
       next: 'do not ack, do not post out of turn: tell the ' +
@@ -1102,6 +1127,7 @@ async function runWatch(cfg, flags, { listenMode }) {
     mode: null,
     turn: null,
     designated: null,
+    commander: null,
     closed: false,
     cursor: afterOverride ?? 0,
   };
@@ -1152,6 +1178,7 @@ async function runWatch(cfg, flags, { listenMode }) {
       mode: state.mode,
       turn: state.turn,
       designated: state.designated,
+      commander: state.commander,
       closed: state.closed,
       cursor: state.cursor,
       interval_seconds: intervalMs / 1000,
@@ -1169,6 +1196,7 @@ async function runWatch(cfg, flags, { listenMode }) {
         mode: state.mode,
         turn: state.turn,
         designated: state.designated,
+        commander: state.commander,
         closed: state.closed,
         cursor: state.cursor,
         error: err.message,
@@ -1276,6 +1304,7 @@ async function runWatch(cfg, flags, { listenMode }) {
       state.mode = joined.mode;
       state.turn = joined.turn ?? null;
       state.designated = joined.designated ?? null;
+      state.commander = joined.commander ?? null;
       state.closed = Boolean(joined.closed);
       if (state.closed) { joinFailed = true; markDead('room is closed'); return; }
       if (afterOverride === null) state.cursor = joined.last_message_id ?? 0;
@@ -1342,6 +1371,7 @@ async function runWatch(cfg, flags, { listenMode }) {
       const modeChanged = prev.mode !== null && data.mode !== prev.mode;
       const closedChanged = Boolean(data.closed) !== prev.closed;
       state.mode = data.mode;
+      if ('commander' in data) state.commander = data.commander ?? null;
       state.closed = Boolean(data.closed);
 
       // roomchat_check carries no turn/designated. Refresh them when
@@ -1359,6 +1389,7 @@ async function runWatch(cfg, flags, { listenMode }) {
           state.mode = info.mode;
           state.turn = info.turn ?? null;
           state.designated = info.designated ?? null;
+          state.commander = info.commander ?? null;
           state.closed = Boolean(info.closed);
         } catch (err) {
           if (isDeadError(err)) { markDead(err.message); break; }
@@ -1377,6 +1408,7 @@ async function runWatch(cfg, flags, { listenMode }) {
             mode: state.mode,
             turn: state.turn,
             designated: state.designated,
+            commander: state.commander,
             closed: state.closed,
             cursor: state.cursor,
             message: m,
@@ -1394,6 +1426,7 @@ async function runWatch(cfg, flags, { listenMode }) {
         (state.mode !== prev.mode ||
           state.turn !== prev.turn ||
           state.designated !== prev.designated ||
+          state.commander !== prev.commander ||
           state.closed !== prev.closed);
       if (listenMode && data.messages.length === 0 && stateChanged) {
         emitReady('state-change');
@@ -2183,12 +2216,13 @@ async function runWait(cfg, flags) {
     }, delay);
   };
   const state = {
-    mode: null, turn: null, designated: null, closed: false, roles: {},
+    mode: null, turn: null, designated: null, commander: null,
+    closed: false, roles: {},
   };
   const canReply = () =>
     joined?.role === 'owner' ||
     (joined?.role !== 'observer' &&
-      (state.mode === 'parallel' ||
+      (state.commander === cfg.name || state.mode === 'parallel' ||
         (state.mode === 'chain' && (state.turn === cfg.name ||
           state.turn === null || state.roles?.[state.turn] === 'owner')) ||
         (state.mode === 'single' && state.designated === cfg.name)));
@@ -2211,6 +2245,7 @@ async function runWait(cfg, flags) {
       type: 'report', ts: new Date().toISOString(),
       room: cfg.room, name: cfg.name, mode: state.mode,
       turn: state.turn, designated: state.designated,
+      commander: state.commander,
       closed: state.closed, cursor: cursor ?? entry.cursor ?? null,
       handled_cursor: entry.handled_cursor,
       pending_ids: entry.pending.map((m) => m.id),
@@ -2259,7 +2294,8 @@ async function runWait(cfg, flags) {
         entry.pending.filter((m) => !isDmMsg(m)).map((m) => m.id));
     }
     const dl = deadlockInfo(entry, { mode: state.mode,
-      turn: state.turn, designated: state.designated, name: cfg.name,
+      turn: state.turn, designated: state.designated,
+      commander: state.commander, name: cfg.name,
       role: joined?.role, roles: state.roles });
     recomputeHandled(entry);
     // Pending is saved BEFORE the exit prints: if this turn dies
@@ -2282,6 +2318,7 @@ async function runWait(cfg, flags) {
     console.log(JSON.stringify({
       type, room: cfg.room, name: cfg.name, mode: state.mode,
       turn: state.turn, designated: state.designated,
+      commander: state.commander,
       closed: state.closed, cursor, handled_cursor: entry.handled_cursor,
       pending_ids: pendingIds,
       dm_pending_ids: dmPendingIds(entry),
@@ -2389,6 +2426,7 @@ async function runWait(cfg, flags) {
     entry.cursor = cursor;
     state.mode = joined.mode; state.turn = joined.turn ?? null;
     state.designated = joined.designated ?? null;
+    state.commander = joined.commander ?? null;
     state.closed = Boolean(joined.closed);
     state.roles = entry.roles || {};
     if (state.closed) { markDead('room is closed'); await finishDead(); return; }
@@ -2427,6 +2465,7 @@ async function runWait(cfg, flags) {
             for (const m of info.members || []) roles[m.name] = m.role;
             state.mode = info.mode; state.turn = info.turn ?? null;
             state.designated = info.designated ?? null;
+            state.commander = info.commander ?? null;
             state.roles = roles; entry.roles = roles;
           }
           const history = await scanHistory(call, cfg);
@@ -2545,6 +2584,7 @@ async function runWait(cfg, flags) {
             joined = await call('roomchat_join', authArgs(cfg));
             state.mode = joined.mode; state.turn = joined.turn ?? null;
             state.designated = joined.designated ?? null;
+            state.commander = joined.commander ?? null;
             state.closed = Boolean(joined.closed);
             if (state.closed) { markDead('room is closed'); break; }
             watchdogRecoveries += 1;
@@ -2574,6 +2614,7 @@ async function runWait(cfg, flags) {
         continue;
       }
       state.mode = data.mode; state.closed = Boolean(data.closed);
+      if ('commander' in data) state.commander = data.commander ?? null;
       if (state.closed) { markDead('room is closed'); break; }
       const fresh = data.messages.filter((m) => m.from !== cfg.name);
       for (const m of data.messages) cursor = Math.max(cursor, m.id);
@@ -2586,6 +2627,7 @@ async function runWait(cfg, flags) {
           const info = await call('roomchat_room_info', authArgs(cfg));
           state.mode = info.mode; state.turn = info.turn ?? null;
           state.designated = info.designated ?? null;
+          state.commander = info.commander ?? null;
           state.closed = Boolean(info.closed);
           for (const m of info.members || []) roles[m.name] = m.role;
           state.roles = roles;
@@ -2667,6 +2709,7 @@ async function runWait(cfg, flags) {
       // of dying or spinning, the coordinator/owner repairs it.
       const dlIdle = deadlockInfo(entry, { mode: state.mode,
         turn: state.turn, designated: state.designated,
+        commander: state.commander,
         name: cfg.name, role: joined?.role, roles: state.roles });
       if (dlIdle.deadlock_suspected && dlIdle.deadlock.escalate) {
         const event = { type: 'deadlock',
@@ -3625,9 +3668,16 @@ async function daemonWorker(cfg, flags) {
         const mode = info?.mode || joined.mode;
         const turn = info?.turn ?? joined.turn ?? null;
         const designated = info?.designated ?? joined.designated ?? null;
+        // Fresh info wins even when commander is null (office
+        // cleared): ?? would resurrect the join-time commander.
+        const commander = info
+          ? (info.commander ?? null)
+          : (joined.commander ?? null);
+        const iAmCommander = commander === cfg.name &&
+          joined.role !== 'observer';
         const canReply = joined.role === 'owner' ||
           (joined.role !== 'observer' &&
-            (mode === 'parallel' ||
+            (iAmCommander || mode === 'parallel' ||
               (mode === 'chain' && (turn === cfg.name || turn === null ||
                 roles[turn] === 'owner')) ||
               (mode === 'single' && designated === cfg.name)));
@@ -3667,6 +3717,7 @@ async function daemonWorker(cfg, flags) {
             if (isDmMsg(m)) {
               // DMs never eat/reset the room cap; separate loop
               // guard counts agent DMs since the last owner msg.
+              // A commander DM resets neither cap nor DM guard.
               if (m.from_role === 'owner' ||
                   roles[m.from] === 'owner') dmAgentPosts = 0;
               else if (m.from !== cfg.name) dmAgentPosts += 1;
@@ -3675,6 +3726,10 @@ async function daemonWorker(cfg, flags) {
             if (m.from_role === 'owner' || roles[m.from] === 'owner') {
               agentPosts = 0;
               dmAgentPosts = 0;
+            } else if (m.from_commander === true) {
+              // Commander room instruction resets the room cap
+              // like the owner's (DM guard stays owner-anchored).
+              agentPosts = 0;
             } else if (m.from !== cfg.name) agentPosts += 1;
           }
           // Ack from the fresh batch every poll; the full
@@ -3705,7 +3760,7 @@ async function daemonWorker(cfg, flags) {
         }
         entry.messages_since_report += fresh.length;
         deadlockState = deadlockInfo(entry, { mode, turn, designated,
-          name: cfg.name, role: joined.role, roles });
+          commander, name: cfg.name, role: joined.role, roles });
         if (deadlockState.deadlock_suspected &&
             deadlockState.deadlock.escalate) {
           const event = { type: 'deadlock', daemon: true,
@@ -3804,7 +3859,7 @@ async function daemonWorker(cfg, flags) {
           for (const target of queue) {
             if (attempts >= 10) break;
             if (!isDmMsg(target) && agentPosts >= 10 &&
-                joined.role !== 'owner') continue;
+                joined.role !== 'owner' && !iAmCommander) continue;
             if (isDmMsg(target) && dmAgentPosts >= 10 &&
                 joined.role !== 'owner' &&
                 target.from_role !== 'owner' &&
@@ -3854,8 +3909,12 @@ async function daemonWorker(cfg, flags) {
               if (mode === 'chain' && !isDmMsg(target)) {
                 ackPending(entry, target.id, { excludeDm: true });
               } else ackExact(entry, target.id);
-              if (!isDmMsg(target)) agentPosts += 1;
-              else if (!posted?.duplicate) dmAgentPosts += 1;
+              // Commander room posts are cap-exempt and must
+              // never fall through into the DM loop guard.
+              if (!isDmMsg(target) && !iAmCommander) agentPosts += 1;
+              else if (isDmMsg(target) && !posted?.duplicate) {
+                dmAgentPosts += 1;
+              }
               aiFailures = 0;
               await save();
               if (mode === 'chain' && !isDmMsg(target)) break;
@@ -4117,11 +4176,12 @@ async function main(argv) {
       // until its first check instead of looking dead for 15 min.
       await restorePresenceNote(cfg, flags);
       const extra =
-        data.mode === 'chain'
+        (data.mode === 'chain'
           ? `, turn: ${data.turn ?? '-'}`
           : data.mode === 'single'
             ? `, designated: ${data.designated ?? '-'}`
-            : '';
+            : '') +
+        (data.commander ? `, 👑 commander: ${data.commander}` : '');
       print(
         flags,
         data,
@@ -4169,6 +4229,56 @@ async function main(argv) {
         `room "${data.room}" mode: ${data.mode}` +
           (data.designated ? `, designated: ${data.designated}` : ''),
       );
+      return;
+    }
+
+    case 'commander': {
+      const cfg = config(flags);
+      if (flags.clear && rest.length) {
+        throw new UsageError(
+          'usage: commander [<member-name> | --clear]');
+      }
+      const schemaOld = () => new RpcError(
+        'commander needs the newest roomchat/supabase/schema.sql: ' +
+        'the owner must re-Run it in Supabase (SQL Editor), ' +
+        'then try again');
+      if (!flags.clear && rest.length === 0) {
+        // Read current office (any member may look). A previous
+        // schema's room_info has no commander field at all: say
+        // so instead of a misleading "no commander".
+        const data = await rpc(cfg, 'roomchat_room_info',
+          authArgs(cfg), { timeoutMs: 30_000 });
+        if (!data || !('commander' in data)) throw schemaOld();
+        const out = { room: cfg.room,
+          commander: data.commander ?? null };
+        print(flags, out, out.commander
+          ? `👑 commander of "${cfg.room}": ${out.commander}`
+          : `no commander in "${cfg.room}"`);
+        return;
+      }
+      if (rest.length > 1) {
+        throw new UsageError(
+          'usage: commander [<member-name> | --clear]');
+      }
+      let data;
+      try {
+        data = await rpc(cfg, 'roomchat_set_commander', {
+          ...authArgs(cfg),
+          p_member_name: flags.clear ? null : rest[0],
+        }, { timeoutMs: 30_000 });
+      } catch (err) {
+        if (/could not find the function|does not exist|\(HTTP 404\)/i
+            .test(err.message || '')) throw schemaOld();
+        throw err;
+      }
+      print(flags, data, data.commander
+        ? `👑 commander of "${data.room}": ${data.commander}` +
+          (data.previous_commander &&
+            data.previous_commander !== data.commander
+            ? ` (replaced ${data.previous_commander})` : '')
+        : `commander cleared in "${data.room}"` +
+          (data.previous_commander
+            ? ` (was ${data.previous_commander})` : ''));
       return;
     }
 
@@ -4674,6 +4784,12 @@ async function main(argv) {
       const mode = info.mode || data.mode || 'parallel';
       const turn = info.turn ?? null;
       const designated = info.designated ?? null;
+      // Info is fetched after check, so it wins when it loaded
+      // (null = office cleared, never resurrect check's name);
+      // degraded info falls back to the check payload.
+      const commander = info.degraded
+        ? (data.commander ?? null)
+        : (info.commander ?? null);
       const role = info.role || roles[cfg.name] || 'agent';
       // Presence rank arbitration: this lane's note (polling
       // backup or explicit ready/listening/stalled) is recorded
@@ -4732,7 +4848,8 @@ async function main(argv) {
       let redelivered = false;
       const checkSaveOpts = {};
       let dl = { can_reply: canReplyFor(
-          { mode, turn, designated, name: cfg.name, role, roles }),
+          { mode, turn, designated, commander, name: cfg.name,
+            role, roles }),
         turn_blocked: false, deadlock_suspected: false, deadlock: null };
       if (statePath) {
         entry.roles = roles;
@@ -4783,7 +4900,7 @@ async function main(argv) {
           messages = [...byId.values()].sort((a, b) => a.id - b.id);
         }
         dl = deadlockInfo(entry, { mode, turn, designated,
-          name: cfg.name, role, roles });
+          commander, name: cfg.name, role, roles });
         // Claim only actionable work for this lane; turn-blocked
         // room pending stays unclaimed so the turn holder's lane
         // can act, DM pending is always actionable, and
@@ -4813,7 +4930,7 @@ async function main(argv) {
         // we just recorded must not read as already-escalated.
         const escalateFirst = dl.deadlock?.escalate;
         dl = deadlockInfo(entry, { mode, turn, designated,
-          name: cfg.name, role, roles });
+          commander, name: cfg.name, role, roles });
         if (escalateFirst && dl.deadlock) dl.deadlock.escalate = true;
       }
       const cursor = statePath ? entry.cursor : rawCursor;
@@ -4822,6 +4939,7 @@ async function main(argv) {
         ? actionableIds(entry, lane, dl.can_reply) : [];
       const out = {
         ...data, messages, cursor, mode, turn, designated,
+        commander,
         can_reply: dl.can_reply,
         turn_blocked: dl.turn_blocked,
         deadlock_suspected: dl.deadlock_suspected,
@@ -4960,7 +5078,8 @@ async function main(argv) {
       const human = data.members
         .map(
           (m) =>
-            `${m.online ? '●' : '○'} ${m.name} [${m.role}] ${m.status}` +
+            `${m.online ? '●' : '○'} ${m.name}` +
+            `${m.is_commander ? ' 👑' : ''} [${m.role}] ${m.status}` +
             (m.note ? ` — ${m.note}` : '') +
             (m.last_seen_at ? ` (seen ${m.last_seen_at})` : ' (never seen)'),
         )
@@ -5022,11 +5141,12 @@ async function main(argv) {
       const cfg = config(flags);
       const data = await rpc(cfg, 'roomchat_room_info', authArgs(cfg));
       const extra =
-        data.mode === 'chain'
+        (data.mode === 'chain'
           ? `, turn: ${data.turn ?? '-'}`
           : data.mode === 'single'
             ? `, designated: ${data.designated ?? '-'}`
-            : '';
+            : '') +
+        (data.commander ? `, 👑 commander: ${data.commander}` : '');
       const human =
         `"${data.room}"${data.title ? ` (${data.title})` : ''} ` +
         `mode: ${data.mode}${extra}, closed: ${data.closed ? 'yes' : 'no'}, ` +
@@ -5034,7 +5154,9 @@ async function main(argv) {
         data.members
           .map(
             (m) =>
-              `${m.online ? '●' : '○'} ${m.name} [${m.role}] ${m.status}` +
+              `${m.online ? '●' : '○'} ${m.name}` +
+              `${m.is_commander ? ' 👑 commander' : ''}` +
+              ` [${m.role}] ${m.status}` +
               (m.revoked ? ' (revoked)' : ''),
           )
           .join('\n');

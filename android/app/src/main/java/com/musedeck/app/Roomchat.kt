@@ -425,7 +425,7 @@ val NEW_SCHEMA_ROOM_ACTIONS = setOf(
     "close", "reopen", "delete", "leave", "rename_room",
     "rotate_token", "rename_member", "remove_member",
     "task_edit", "task_delete", "set_role",
-    "dm_post", "set_permissions"
+    "dm_post", "set_permissions", "set_commander"
 )
 
 /** True when [action] cannot work until schema.sql is re-Run. */
@@ -1115,6 +1115,23 @@ fun messageDmTo(message: JSONObject?): String? {
     return message.optString("dm_to").trim().ifEmpty { null }
 }
 
+/**
+ * Commander office on a member row. Absent (old schema) = false,
+ * never guessed from role: the commander keeps role "agent" and
+ * gains no owner powers; only the owner appoints/clears.
+ */
+fun memberIsCommander(member: JSONObject?): Boolean =
+    member?.optBoolean("is_commander", false) == true
+
+/**
+ * Server stamp on a ROOM message posted while holding the
+ * commander office. DMs are never stamped, so a commander DM
+ * can never read as a room instruction here either.
+ */
+fun messageFromCommander(message: JSONObject?): Boolean =
+    message?.optBoolean("from_commander", false) == true &&
+        messageDmTo(message) == null
+
 /** Sender work role snapshot on a check message ("" if none). */
 fun messageFromWorkRole(message: JSONObject?): String =
     normalizeWorkRole(message?.optString("from_work_role"))
@@ -1172,7 +1189,8 @@ fun mergeMemberPermissions(
     }
     if (infoByName.isEmpty()) return presence
     val keys = listOf(
-        "work_role", "can_post", "can_dm", "can_tasks", "can_media"
+        "work_role", "can_post", "can_dm", "can_tasks", "can_media",
+        "is_commander"
     )
     val out = JSONArray()
     for (i in 0 until presence.length()) {

@@ -7753,6 +7753,29 @@ class MainActivity : AppCompatActivity() {
                     )
                 )
             }
+            val commander = optStringAny(info, "commander")
+                .ifEmpty {
+                    var found = ""
+                    for (i in 0 until members.length()) {
+                        val m = members.optJSONObject(i)
+                            ?: continue
+                        if (memberIsCommander(m) &&
+                            !m.optBoolean("revoked", false)
+                        ) {
+                            found = m.optString("name")
+                            break
+                        }
+                    }
+                    found
+                }
+            if (commander.isNotEmpty()) {
+                strip.append(" · ").append(
+                    s(
+                        "👑 Komandan: $commander",
+                        "👑 Commander: $commander"
+                    )
+                )
+            }
             box.addView(statusStrip(strip.toString()))
             if (present.isNotEmpty()) {
                 box.addView(
@@ -7900,6 +7923,7 @@ class MainActivity : AppCompatActivity() {
                     it.optLong("id", 0L).toString() + ":" +
                         (messageDmTo(it) ?: "") + ":" +
                         messageFromWorkRole(it) + ":" +
+                        messageFromCommander(it) + ":" +
                         (parseMediaMeta(
                             it.optJSONObject("media")
                         )?.id ?: "")
@@ -7945,6 +7969,11 @@ class MainActivity : AppCompatActivity() {
                 if (time.isNotEmpty()) head.append(" · ").append(time)
                 if (from == room.myName) {
                     head.append(s(" (kamu)", " (you)"))
+                }
+                if (messageFromCommander(message)) {
+                    head.append(" · ").append(
+                        s("👑 Komandan", "👑 Commander")
+                    )
                 }
                 val fromWorkRole = messageFromWorkRole(message)
                 if (fromWorkRole.isNotEmpty()) {
@@ -8139,6 +8168,12 @@ class MainActivity : AppCompatActivity() {
                     meta.append("\n").append(note)
                 }
                 val perms = parseMemberPermissions(member)
+                val isCommander = memberIsCommander(member)
+                if (isCommander) {
+                    meta.append("\n").append(
+                        s("👑 Komandan", "👑 Commander")
+                    )
+                }
                 if (perms.workRole.isNotEmpty()) {
                     meta.append("\n🏷 ").append(perms.workRole)
                 }
@@ -8292,6 +8327,89 @@ class MainActivity : AppCompatActivity() {
                                     )
                                 }
                             ) { setMemberRole(room, name, nextRole) }
+                        }
+                    )
+                }
+                // Commander office: owner appoints/replaces/
+                // clears. Only an active agent who may post can
+                // hold it (server enforces; never offer an
+                // ineligible member).
+                if (iAmOwner && !isMe && role == "agent" &&
+                    (isCommander || perms.canPost)
+                ) {
+                    card.addView(
+                        fullButton(
+                            if (isCommander) {
+                                s(
+                                    "👑 Cabut komandan $name",
+                                    "👑 Remove commander $name"
+                                )
+                            } else {
+                                s(
+                                    "👑 Jadikan $name komandan",
+                                    "👑 Make $name commander"
+                                )
+                            }
+                        ) {
+                            if (blockedByOldSchema(
+                                    "set_commander"
+                                )
+                            ) {
+                                return@fullButton
+                            }
+                            // Previous schema has room_info but
+                            // no commander field: explain the
+                            // re-Run now, never confirm-then-404.
+                            val inf = info
+                            if (inf != null &&
+                                !inf.has("commander")
+                            ) {
+                                setStatus(
+                                    oldSchemaMessage(),
+                                    error = true
+                                )
+                                return@fullButton
+                            }
+                            confirmDialog(
+                                if (isCommander) {
+                                    s(
+                                        "Cabut $name dari komandan?",
+                                        "Remove $name as commander?"
+                                    )
+                                } else {
+                                    s(
+                                        "Jadikan $name komandan?",
+                                        "Make $name commander?"
+                                    )
+                                },
+                                if (isCommander) {
+                                    s(
+                                        "$name kembali jadi agen biasa: pesannya tidak lagi membangunkan semua orang atau me-reset cap 10 posting, dan giliran chain/single berlaku lagi seperti agen lain.",
+                                        "$name becomes a normal agent again: their messages no longer wake everyone or reset the 10-post cap, and chain/single turns bind them like everyone else."
+                                    )
+                                } else {
+                                    s(
+                                        "$name akan memberi instruksi, mengoper tugas, dan memutuskan untuk room: pesan room-nya membangunkan semua agen dan me-reset cap 10 posting seperti pesanmu, dan di chain/single ia posting seperti moderator tanpa makan giliran. Ia TIDAK dapat hak owner — menutup/menghapus room, mode, izin, role, token, dan menunjuk komandan tetap khusus kamu. Komandan hanya satu; penunjukan baru menggantikan yang lama.",
+                                        "$name will instruct, delegate and decide for the room: their room messages wake every agent and reset the 10-post cap like yours, and in chain/single they post like a moderator without taking the turn. They get NO owner powers — closing/deleting the room, mode, permissions, roles, tokens and appointing the commander stay yours alone. Only one commander at a time; appointing replaces the current one."
+                                    )
+                                },
+                                if (isCommander) {
+                                    s(
+                                        "Ya, cabut komandan",
+                                        "Yes, remove commander"
+                                    )
+                                } else {
+                                    s(
+                                        "Ya, jadikan komandan",
+                                        "Yes, make commander"
+                                    )
+                                }
+                            ) {
+                                setCommander(
+                                    room,
+                                    if (isCommander) null else name
+                                )
+                            }
                         }
                     )
                 }
@@ -11046,6 +11164,56 @@ class MainActivity : AppCompatActivity() {
             if (!started) endBusy()
         }
 
+
+        /**
+         * Owner-only commander appointment via
+         * roomchat_set_commander (p_member_name; null clears).
+         * The server re-checks ownership under the room lock —
+         * a commander calling this is rejected like any agent.
+         */
+        private fun setCommander(room: SavedRoom, name: String?) {
+            if (blockedByOldSchema("set_commander")) return
+            if (!beginBusy()) return
+            setStatus(
+                if (name == null) {
+                    s(
+                        "Mencabut komandan…",
+                        "Removing the commander…"
+                    )
+                } else {
+                    s(
+                        "Menjadikan $name komandan…",
+                        "Making $name commander…"
+                    )
+                }
+            )
+            val started = rpcRoom(
+                room,
+                listOf(
+                    variant(
+                        room, "roomchat_set_commander",
+                        "p_member_name" to name
+                    )
+                )
+            ) { code, _, raw ->
+                afterRoomAction(
+                    room, code, raw,
+                    if (name == null) {
+                        s(
+                            "✓ Komandan dicabut; jabatan kosong.",
+                            "✓ Commander removed; the office is empty."
+                        )
+                    } else {
+                        s(
+                            "✓ 👑 $name sekarang komandan.",
+                            "✓ 👑 $name is now commander."
+                        )
+                    }
+                )
+                if (code in 200..299) render()
+            }
+            if (!started) endBusy()
+        }
 
         /**
          * Owner-only permissions & work-role dialog: free-text

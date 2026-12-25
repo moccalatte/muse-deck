@@ -70,6 +70,26 @@
 --   message with a non-empty caption is a text post too, so
 --   media_finish requires can_post on top of can_media then; an
 --   empty caption needs only can_media.
+-- * Commander (rooms.commander_member_id, owner-set via
+--   roomchat_set_commander): ONE member the owner appoints to
+--   instruct/delegate/decide. It is an office, not a role: the
+--   member's role stays 'agent', so every owner-only RPC (close/
+--   delete room, set mode, permissions, roles, commander, other
+--   members' tokens, remove/add/rename others, set-turn) still
+--   rejects them server-side. A commander ROOM message is stamped
+--   messages.from_commander=true at post time (text + media):
+--   clients treat it like an owner message for for_me + the
+--   10-agent-post cap reset, and the stamp survives replacement/
+--   clearing (pre-appointment messages are never stamped
+--   retroactively). Commander DMs are never stamped and never
+--   reset the cap. Relay: the commander posts like the owner
+--   moderator in chain/single without consuming the turn or
+--   designation -- except a chain post made ON their own turn
+--   consumes it, so the turn never parks on them. The office is
+--   cleared when the member is revoked/leaves, is demoted to
+--   observer, or loses can_post; re-invite/re-promote/can_post-on
+--   never restores it silently. Only an active agent with
+--   can_post on can be appointed (never the owner/observer).
 -- * last_message_id (roomchat_join / roomchat_room_info) is the
 --   room-global message head: max(messages.id) for the room,
 --   INCLUDING DMs the caller cannot see. It is a cursor/head
@@ -97,6 +117,7 @@ create table if not exists public.rooms (
                          check (relay_mode in ('parallel', 'chain', 'single')),
   turn_member_id       uuid,  -- chain mode: who may post next (FK below)
   designated_member_id uuid,  -- single mode: the only allowed poster (FK below)
+  commander_member_id  uuid,  -- owner-appointed commander (FK below); one column = at most one
   closed_at            timestamptz,  -- null = open; set = closed (read-only history)
   created_at           timestamptz not null default now()
 );
@@ -137,6 +158,14 @@ begin
       add constraint rooms_designated_member_fk
       foreign key (designated_member_id) references public.members (id) on delete set null;
   end if;
+  if exists (select 1 from information_schema.columns
+              where table_schema = 'public' and table_name = 'rooms'
+                and column_name = 'commander_member_id')
+     and not exists (select 1 from pg_constraint where conname = 'rooms_commander_member_fk') then
+    alter table public.rooms
+      add constraint rooms_commander_member_fk
+      foreign key (commander_member_id) references public.members (id) on delete set null;
+  end if;
 end $$;
 
 create table if not exists public.messages (
@@ -150,6 +179,10 @@ create table if not exists public.messages (
   dm_to_member_id uuid
     references public.members (id) on delete cascade,
   reply_to   bigint references public.messages (id) on delete set null,
+  -- Server stamp: sender held the commander office when this ROOM
+  -- message was posted (DMs always false). Historical: replacing
+  -- or clearing the commander never rewrites it.
+  from_commander boolean not null default false,
   -- Client-generated id so a retried post does not duplicate (or
   -- consume a chain turn twice). Null = no dedupe requested.
   client_id  text check (client_id is null or char_length(client_id) <= 128),
@@ -309,6 +342,19 @@ end $$;
 -- makes re-running this file on an existing project upgrade it in
 -- place (existing rooms/members/messages are untouched).
 alter table public.rooms   add column if not exists closed_at  timestamptz;
+alter table public.rooms   add column if not exists commander_member_id uuid;
+alter table public.messages
+  add column if not exists from_commander boolean not null default false;
+-- Commander FK for upgraded projects (column added just above; the
+-- fresh-install FK block near the tables cannot see it yet there).
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'rooms_commander_member_fk') then
+    alter table public.rooms
+      add constraint rooms_commander_member_fk
+      foreign key (commander_member_id) references public.members (id) on delete set null;
+  end if;
+end $$;
 alter table public.members add column if not exists revoked_at timestamptz;
 -- Work role + per-member permissions (defaults keep every existing
 -- member fully able, exactly as before the upgrade).
@@ -392,7 +438,7 @@ create function public.roomchat__auth(
 returns table (
   room_id uuid, member_id uuid, member_name text, member_role text,
   relay_mode text, turn_member_id uuid, designated_member_id uuid,
-  closed boolean
+  commander_member_id uuid, closed boolean
 )
 language plpgsql
 security definer
@@ -402,7 +448,7 @@ begin
   return query
     select r.id, m.id, m.name, m.role, r.relay_mode,
            r.turn_member_id, r.designated_member_id,
-           (r.closed_at is not null)
+           r.commander_member_id, (r.closed_at is not null)
       from public.rooms r
       join public.members m on m.room_id = r.id
      where r.slug = p_room
@@ -522,6 +568,28 @@ begin
 end;
 $$;
 
+-- True when p_member_id currently holds the commander office in
+-- p_room_id AND is still eligible (active agent, can_post on).
+-- Eligibility is re-checked here so a stale commander pointer
+-- (manual edit, legacy row) can never grant relay bypass or the
+-- from_commander stamp to an observer/revoked/can_post-off member.
+-- Callers that mutate must hold the room row lock.
+create or replace function public.roomchat__is_commander(
+  p_room_id uuid, p_member_id uuid
+)
+returns boolean
+language sql
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1 from public.rooms r
+    join public.members m on m.id = r.commander_member_id
+     where r.id = p_room_id and r.commander_member_id = p_member_id
+       and m.room_id = r.id and m.role = 'agent'
+       and m.can_post and m.revoked_at is null)
+$$;
+
 -- Revoke a member (remove/leave). Caller must hold the room row lock.
 -- Presence is dropped, the chain turn advances past the member, and
 -- a designated poster who is revoked falls back to the owner, so the
@@ -573,6 +641,13 @@ begin
     update public.rooms set designated_member_id = v_owner
      where id = p_room_id;
   end if;
+
+  -- The office dies with the seat: a re-invited name is a fresh
+  -- member, never a silently restored commander.
+  if v_room.commander_member_id = p_member_id then
+    update public.rooms set commander_member_id = null
+     where id = p_room_id;
+  end if;
 end;
 $$;
 
@@ -596,6 +671,12 @@ begin
   -- chain turn sat with an offline agent and the owner could not post).
   select role into v_role from public.members where id = p_member_id;
   if v_role = 'owner' then return; end if;
+  -- Commander moderator: posts any time in chain/single without
+  -- consuming the turn/designation (the advance logic in post /
+  -- media_finish still consumes a chain turn that is their own).
+  if public.roomchat__is_commander(p_room.id, p_member_id) then
+    return;
+  end if;
   if p_room.relay_mode = 'chain'
      and p_room.turn_member_id is not null
      and p_room.turn_member_id is distinct from p_member_id
@@ -864,7 +945,7 @@ begin
 
   return jsonb_build_object(
     'room', p_slug, 'title', coalesce(p_title, ''), 'mode', v_mode,
-    'closed', false,
+    'closed', false, 'commander', null,
     'name', p_owner_name, 'role', 'owner', 'token', v_token
   );
 end;
@@ -944,6 +1025,10 @@ begin
            can_post = true, can_dm = true,
            can_tasks = true, can_media = true
      where id = v_existing.id;
+    -- Fresh seat, fresh office state (revoke already clears it;
+    -- this guards a stale pointer from any other path).
+    update public.rooms set commander_member_id = null
+     where id = a.room_id and commander_member_id = v_existing.id;
     v_reactivated := true;
   else
     insert into public.members (room_id, name, role, token_hash, position)
@@ -983,6 +1068,7 @@ declare
   v_room public.rooms%rowtype;
   v_turn_name text;
   v_designated_name text;
+  v_commander_name text;
   v_last_id bigint;
 begin
   select * into a from public.roomchat__auth(p_room, p_name, p_token);
@@ -993,6 +1079,9 @@ begin
    where id = v_room.turn_member_id and revoked_at is null;
   select name into v_designated_name from public.members
    where id = v_room.designated_member_id and revoked_at is null;
+  select name into v_commander_name from public.members
+   where id = v_room.commander_member_id and room_id = v_room.id
+     and revoked_at is null and role = 'agent' and can_post;
   -- last_message_id = room-global head incl. DMs the caller
   -- cannot see (cursor contract; see the header note). Not a
   -- visible-only max: cursors must never rewind behind DM ids.
@@ -1004,6 +1093,7 @@ begin
     'closed', (v_room.closed_at is not null),
     'name', a.member_name, 'role', a.member_role,
     'turn', v_turn_name, 'designated', v_designated_name,
+    'commander', v_commander_name,
     'last_message_id', v_last_id
   );
 end;
@@ -1256,6 +1346,7 @@ declare
   v_existing public.messages%rowtype;
   v_id bigint;
   v_next_name text;
+  v_commander boolean := false;
 begin
   select * into a from public.roomchat__auth(p_room, p_name, p_token);
 
@@ -1290,7 +1381,8 @@ begin
       end if;
       return jsonb_build_object(
         'id', v_existing.id, 'room', p_room, 'from', a.member_name,
-        'dm_to', null, 'body', v_existing.body, 'duplicate', true
+        'dm_to', null, 'body', v_existing.body, 'duplicate', true,
+        'from_commander', v_existing.from_commander
       );
     end if;
   end if;
@@ -1318,7 +1410,8 @@ begin
       end if;
       return jsonb_build_object(
         'id', v_existing.id, 'room', p_room, 'from', a.member_name,
-        'dm_to', null, 'body', v_existing.body, 'duplicate', true
+        'dm_to', null, 'body', v_existing.body, 'duplicate', true,
+        'from_commander', v_existing.from_commander
       );
     end if;
   end if;
@@ -1339,12 +1432,22 @@ begin
       using errcode = '22023';
   end if;
 
-  insert into public.messages (room_id, member_id, body, reply_to, client_id)
+  -- Stamp under the room lock: appointment/clearing races this
+  -- post serialize, so the stamp always matches the office held
+  -- at the moment the message lands.
+  v_commander := public.roomchat__is_commander(a.room_id, a.member_id);
+  insert into public.messages
+    (room_id, member_id, body, reply_to, client_id, from_commander)
   values (a.room_id, a.member_id, p_body, p_reply_to,
-          nullif(p_client_id, ''))
+          nullif(p_client_id, ''), v_commander)
   returning id into v_id;
 
-  if v_room.relay_mode = 'chain' and v_member.role <> 'owner' then
+  -- Chain advance: a normal agent post consumes the turn; an
+  -- off-turn commander post does not (moderator), but a commander
+  -- post ON their own turn does, or the turn parks on them.
+  if v_room.relay_mode = 'chain' and v_member.role <> 'owner'
+     and (not v_commander
+          or v_room.turn_member_id = a.member_id) then
     v_next_name := public.roomchat__advance_chain(a.room_id, a.member_id);
   end if;
 
@@ -1352,7 +1455,7 @@ begin
 
   return jsonb_build_object(
     'id', v_id, 'room', p_room, 'from', a.member_name, 'dm_to', null,
-    'body', p_body,
+    'body', p_body, 'from_commander', v_commander,
     'mode', v_room.relay_mode, 'next_turn', v_next_name,
     'duplicate', false
   );
@@ -1423,7 +1526,7 @@ begin
       return jsonb_build_object(
         'id', v_existing.id, 'room', p_room, 'from', a.member_name,
         'dm_to', v_existing.dm_to_name, 'body', v_existing.body,
-        'duplicate', true
+        'duplicate', true, 'from_commander', false
       );
     end if;
   end if;
@@ -1452,7 +1555,7 @@ begin
       return jsonb_build_object(
         'id', v_existing.id, 'room', p_room, 'from', a.member_name,
         'dm_to', v_existing.dm_to_name, 'body', v_existing.body,
-        'duplicate', true
+        'duplicate', true, 'from_commander', false
       );
     end if;
   end if;
@@ -1520,7 +1623,8 @@ begin
 
   return jsonb_build_object(
     'id', v_id, 'room', p_room, 'from', a.member_name,
-    'dm_to', v_target.name, 'body', p_body, 'duplicate', false
+    'dm_to', v_target.name, 'body', p_body, 'duplicate', false,
+    'from_commander', false
   );
 end;
 $$;
@@ -1549,14 +1653,19 @@ as $$
 declare
   a record;
   v_messages jsonb;
+  v_commander_name text;
   v_limit integer := least(greatest(coalesce(p_limit, 50), 1), 200);
 begin
   select * into a from public.roomchat__auth(p_room, p_name, p_token);
+  select name into v_commander_name from public.members
+   where id = a.commander_member_id and room_id = a.room_id
+     and revoked_at is null and role = 'agent' and can_post;
 
   select coalesce(jsonb_agg(row_to_json(t)::jsonb order by t.id), '[]'::jsonb)
     into v_messages
     from (
       select msg.id, m.name as "from", m.role as from_role,
+             msg.from_commander as from_commander,
              m.work_role as from_work_role,
              dm.name as dm_to,
              msg.body, msg.reply_to, msg.client_id,
@@ -1591,6 +1700,7 @@ begin
 
   return jsonb_build_object(
     'room', p_room, 'mode', a.relay_mode, 'closed', a.closed,
+    'commander', v_commander_name,
     'messages', v_messages
   );
 end;
@@ -1658,6 +1768,7 @@ begin
   -- a finish that committed but whose response was lost must retry
   -- as duplicate even if the room closed or the role changed since.
   select msg.id, msg.body, msg.dm_to_member_id,
+         msg.from_commander as from_commander,
          md.id as media_id, md.kind, md.mime,
          md.name, md.size_bytes, md.sha256
     into v_existing
@@ -1679,6 +1790,7 @@ begin
     return jsonb_build_object(
       'duplicate', true, 'id', v_existing.id, 'room', p_room,
       'from', a.member_name, 'body', v_existing.body,
+      'from_commander', v_existing.from_commander,
       'media', public.roomchat__media_json(
         v_existing.media_id, v_existing.kind, v_existing.mime,
         v_existing.name, v_existing.size_bytes, v_existing.sha256));
@@ -1714,8 +1826,15 @@ begin
     if v_upload.sha256 = v_sha and v_upload.size_bytes = p_size
        and v_upload.room_id = a.room_id
        and (v_upload.next_seq = 0 or v_upload.has_chunks) then
+      -- Same bytes (sha+size), corrected declaration: kind/mime/
+      -- name follow the latest begin, like the caption. Keeping
+      -- the first declaration would poison the resume forever
+      -- (PNG bytes first sent as fake.jpg, then as small.png
+      -- under the same sha-derived client_id, would keep failing
+      -- the magic check as image/jpeg until expiry).
       update public.roomchat_media_uploads
          set caption = v_caption,
+             kind = meta.kind, mime = meta.mime, name = meta.name,
              expires_at = now() + interval '1 hour'
        where id = v_upload.id
        returning id, expires_at into v_upload.id, v_upload.expires_at;
@@ -1867,6 +1986,7 @@ declare
   v_id bigint;
   v_next_name text;
   v_chunks integer;
+  v_commander boolean := false;
   v_count bigint;
   v_actual_sha text;
   v_head bytea;
@@ -1887,6 +2007,7 @@ begin
   end if;
 
   select msg.id, msg.body, msg.dm_to_member_id,
+         msg.from_commander as from_commander,
          md.id as media_id, md.kind, md.mime,
          md.name, md.size_bytes, md.sha256
     into v_existing
@@ -1905,6 +2026,7 @@ begin
     return jsonb_build_object(
       'duplicate', true, 'id', v_existing.id, 'room', p_room,
       'from', a.member_name, 'body', v_existing.body,
+      'from_commander', v_existing.from_commander,
       'media', public.roomchat__media_json(
         v_existing.media_id, v_existing.kind, v_existing.mime,
         v_existing.name, v_existing.size_bytes, v_existing.sha256));
@@ -2004,6 +2126,7 @@ begin
   -- the pre-lock check above; never surface a raw unique
   -- violation or false-ack the other message.
   select msg.id, msg.body, msg.dm_to_member_id,
+         msg.from_commander as from_commander,
          md.id as media_id, md.kind, md.mime,
          md.name, md.size_bytes, md.sha256
     into v_existing
@@ -2022,6 +2145,7 @@ begin
     return jsonb_build_object(
       'duplicate', true, 'id', v_existing.id, 'room', p_room,
       'from', a.member_name, 'body', v_existing.body,
+      'from_commander', v_existing.from_commander,
       'media', public.roomchat__media_json(
         v_existing.media_id, v_existing.kind, v_existing.mime,
         v_existing.name, v_existing.size_bytes, v_existing.sha256));
@@ -2039,13 +2163,17 @@ begin
      set media_id = v_media_id, upload_id = null
    where upload_id = v_upload.id;
 
+  v_commander := public.roomchat__is_commander(a.room_id, a.member_id);
   insert into public.messages
-    (room_id, member_id, body, reply_to, client_id, media_id)
+    (room_id, member_id, body, reply_to, client_id, media_id,
+     from_commander)
   values (a.room_id, a.member_id, v_upload.caption, null,
-          v_upload.client_id, v_media_id)
+          v_upload.client_id, v_media_id, v_commander)
   returning id into v_id;
 
-  if v_room.relay_mode = 'chain' and a.member_role <> 'owner' then
+  if v_room.relay_mode = 'chain' and a.member_role <> 'owner'
+     and (not v_commander
+          or v_room.turn_member_id = a.member_id) then
     v_next_name := public.roomchat__advance_chain(a.room_id, a.member_id);
   end if;
   delete from public.roomchat_media_uploads where id = v_upload.id;
@@ -2054,6 +2182,7 @@ begin
   return jsonb_build_object(
     'duplicate', false, 'id', v_id, 'room', p_room,
     'from', a.member_name, 'body', v_upload.caption,
+    'from_commander', v_commander,
     'mode', v_room.relay_mode, 'next_turn', v_next_name,
     'media', public.roomchat__media_json(
       v_media_id, v_upload.kind, v_upload.mime, v_upload.name,
@@ -2355,14 +2484,20 @@ as $$
 declare
   a record;
   v_members jsonb;
+  v_commander_name text;
 begin
   select * into a from public.roomchat__auth(p_room, p_name, p_token);
+  select name into v_commander_name from public.members
+   where id = a.commander_member_id and room_id = a.room_id
+     and revoked_at is null and role = 'agent' and can_post;
 
   select coalesce(jsonb_agg(row_to_json(t)::jsonb order by t.position),
                   '[]'::jsonb)
     into v_members
     from (
       select m.name, m.role, m.position, m.work_role,
+             (m.id = a.commander_member_id and m.role = 'agent'
+              and m.can_post) as is_commander,
              m.can_post, m.can_dm, m.can_tasks, m.can_media,
              coalesce(p.status, 'offline') as status,
              coalesce(p.note, '') as note,
@@ -2376,7 +2511,8 @@ begin
        order by m.position asc
     ) t;
 
-  return jsonb_build_object('room', p_room, 'members', v_members);
+  return jsonb_build_object('room', p_room,
+    'commander', v_commander_name, 'members', v_members);
 end;
 $$;
 
@@ -2398,6 +2534,7 @@ declare
   v_room public.rooms%rowtype;
   v_turn_name text;
   v_designated_name text;
+  v_commander_name text;
   v_last_id bigint;
   v_members jsonb;
 begin
@@ -2408,6 +2545,9 @@ begin
    where id = v_room.turn_member_id and revoked_at is null;
   select name into v_designated_name from public.members
    where id = v_room.designated_member_id and revoked_at is null;
+  select name into v_commander_name from public.members
+   where id = v_room.commander_member_id and room_id = v_room.id
+     and revoked_at is null and role = 'agent' and can_post;
   -- last_message_id = room-global head incl. DMs the caller
   -- cannot see (cursor contract; see the header note). Not a
   -- visible-only max: cursors must never rewind behind DM ids.
@@ -2419,6 +2559,8 @@ begin
     into v_members
     from (
       select m.name, m.role, m.position, m.work_role,
+             (m.revoked_at is null and m.id = v_room.commander_member_id
+              and m.role = 'agent' and m.can_post) as is_commander,
              m.can_post, m.can_dm, m.can_tasks, m.can_media,
              (m.revoked_at is null
               and p.last_seen_at is not null
@@ -2446,6 +2588,7 @@ begin
     'closed', (v_room.closed_at is not null),
     'name', a.member_name, 'role', a.member_role,
     'turn', v_turn_name, 'designated', v_designated_name,
+    'commander', v_commander_name,
     'last_message_id', v_last_id, 'members', v_members
   );
 end;
@@ -2772,8 +2915,16 @@ begin
        where room_id=a.room_id and revoked_at is null and role='owner'
        limit 1)
      where id=a.room_id and designated_member_id=v_target.id;
+    -- An observer cannot hold the commander office.
+    update public.rooms set commander_member_id = null
+     where id=a.room_id and commander_member_id=v_target.id;
   end if;
-  return jsonb_build_object('room',p_room,'name',p_member_name,'role',p_role);
+  return jsonb_build_object('room',p_room,'name',p_member_name,'role',p_role,
+    'commander', (select m.name from public.rooms r
+                    join public.members m on m.id = r.commander_member_id
+                   where r.id=a.room_id and m.room_id=a.room_id
+                     and m.revoked_at is null
+                     and m.role='agent' and m.can_post));
 end; $$;
 
 -- Owner-only: set a member's work_role + per-member permissions.
@@ -2873,6 +3024,9 @@ begin
        limit 1)
      where id = a.room_id
        and designated_member_id = v_target.id;
+    -- A commander who cannot post cannot instruct: office ends.
+    update public.rooms set commander_member_id = null
+     where id = a.room_id and commander_member_id = v_target.id;
   end if;
 
   return jsonb_build_object(
@@ -2880,8 +3034,93 @@ begin
     'member', v_target.name, 'work_role', v_target.work_role,
     'can_post', v_target.can_post, 'can_dm', v_target.can_dm,
     'can_tasks', v_target.can_tasks,
-    'can_media', v_target.can_media
+    'can_media', v_target.can_media,
+    'commander', (select m.name from public.rooms r
+                    join public.members m
+                      on m.id = r.commander_member_id
+                   where r.id = a.room_id and m.room_id = a.room_id
+                     and m.revoked_at is null
+                     and m.role = 'agent' and m.can_post)
   );
+end;
+$$;
+
+-- Owner-only: appoint / replace / clear the room commander.
+-- p_member_name null or '' clears the office. The target must be
+-- an active agent with can_post on: never the owner (already the
+-- moderator), never an observer/revoked member (cannot post).
+-- One column under the room row lock: concurrent appointments
+-- serialize and exactly one commander survives; replacing is a
+-- single update, so there is never a two-commander window.
+-- Idempotent (re-appointing the same member, clearing an empty
+-- office). Allowed while closed, like other member admin; the
+-- commander still cannot post into a closed room. The commander
+-- themself can never call this: appointment is owner-only, so
+-- the office cannot be seized, handed over, or defended.
+create or replace function public.roomchat_set_commander(
+  p_room text, p_name text, p_token text, p_member_name text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  a record;
+  v_room public.rooms%rowtype;
+  v_role text;
+  v_target public.members%rowtype;
+  v_prev_name text;
+begin
+  select * into a from public.roomchat__auth(p_room, p_name, p_token);
+  if a.member_role <> 'owner' then
+    raise exception 'roomchat: only the room owner can set the commander'
+      using errcode = 'P0001';
+  end if;
+  v_room := public.roomchat__lock_room(a.room_id);
+  select role into v_role from public.members
+   where id = a.member_id and revoked_at is null;
+  if v_role is distinct from 'owner' then
+    raise exception 'roomchat: only the room owner can set the commander'
+      using errcode = 'P0001';
+  end if;
+  select name into v_prev_name from public.members
+   where id = v_room.commander_member_id and room_id = v_room.id
+     and revoked_at is null and role = 'agent' and can_post;
+  if p_member_name is null or btrim(p_member_name) = '' then
+    update public.rooms set commander_member_id = null
+     where id = a.room_id;
+    return jsonb_build_object(
+      'room', p_room, 'commander', null,
+      'previous_commander', v_prev_name);
+  end if;
+  select * into v_target from public.members
+   where room_id = a.room_id and name = p_member_name;
+  if not found or v_target.revoked_at is not null then
+    raise exception
+      'roomchat: commander must be an active member of this room (member not found or revoked)'
+      using errcode = '22023';
+  end if;
+  if v_target.role = 'owner' then
+    raise exception
+      'roomchat: the owner is already the moderator and cannot be commander'
+      using errcode = 'P0001';
+  end if;
+  if v_target.role = 'observer' then
+    raise exception
+      'roomchat: an observer cannot be commander (read-only member); make them an agent first'
+      using errcode = 'P0001';
+  end if;
+  if not v_target.can_post then
+    raise exception
+      'roomchat: commander needs can_post on; switch can_post on for this member first'
+      using errcode = 'P0001';
+  end if;
+  update public.rooms set commander_member_id = v_target.id
+   where id = a.room_id;
+  return jsonb_build_object(
+    'room', p_room, 'commander', v_target.name,
+    'previous_commander', v_prev_name);
 end;
 $$;
 
@@ -3000,6 +3239,7 @@ revoke execute on function
   public.roomchat__lock_room(uuid),
   public.roomchat__lock_open_room(uuid),
   public.roomchat__require_perm(uuid, text),
+  public.roomchat__is_commander(uuid, uuid),
   public.roomchat__revoke_member(uuid, uuid),
   public.roomchat__check_relay(public.rooms, uuid),
   public.roomchat__advance_chain(uuid, uuid),
@@ -3038,6 +3278,7 @@ revoke execute on function
   public.roomchat_rename_member(text, text, text, text, text),
   public.roomchat_set_role(text, text, text, text, text),
   public.roomchat_set_permissions(text, text, text, text, text, boolean, boolean, boolean, boolean),
+  public.roomchat_set_commander(text, text, text, text),
   public.roomchat_task_edit(text, text, text, bigint, text, text, text, boolean),
   public.roomchat_task_delete(text, text, text, bigint),
   public.roomchat_media_begin(text, text, text, text, text, text, bigint, text, text, text),
@@ -3073,6 +3314,7 @@ grant execute on function
   public.roomchat_rename_member(text, text, text, text, text),
   public.roomchat_set_role(text, text, text, text, text),
   public.roomchat_set_permissions(text, text, text, text, text, boolean, boolean, boolean, boolean),
+  public.roomchat_set_commander(text, text, text, text),
   public.roomchat_task_edit(text, text, text, bigint, text, text, text, boolean),
   public.roomchat_task_delete(text, text, text, bigint),
   public.roomchat_media_begin(text, text, text, text, text, text, bigint, text, text, text),

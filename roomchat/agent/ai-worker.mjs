@@ -46,12 +46,16 @@
 // alone = one saver pass that skips while a resident holds the
 // lock. Heartbeat "ready" only while room checks pass AND the
 // AI endpoint is not known-broken. Protocol matches SKILL.md:
-// reply only for_me (DM to you, owner room
+// reply only for_me (DM to you, owner or commander room
 // message, @name, quote of you), quote + @tag who you answer
 // in the room, answer DMs by DM (never forward DM content to
 // the room; relay + the 10-agent-post room cap do not apply
 // to DMs), stop after 10 agent room posts since the last
-// owner room message.
+// owner or commander room message. The commander (one member
+// the owner appointed; role stays agent) posts in chain/single
+// like the owner moderator and is cap-exempt, but has NO owner
+// powers; a commander DM is a private DM like any other and
+// resets nothing.
 // Delivery != handled: for_me messages persist as pending in the
 // state entry (same shape roomchat.mjs wait/daemon use, so one
 // state file can be shared) until a reply post acks them — a
@@ -880,10 +884,16 @@ function forMe(m) {
   // old-schema fallback. An untagged owner message stays for_me
   // even when room_info is down.
   return direct || m.reply_to_from === cfg.name ||
-    m.from_role === "owner" || roles[m.from] === "owner";
+    m.from_role === "owner" || roles[m.from] === "owner" ||
+    isCommanderMsg(m);
 }
 const isOwnerMsg = (m) =>
   m.from_role === "owner" || roles[m.from] === "owner";
+// Server stamp on ROOM messages posted while holding the office.
+// A commander DM is never stamped (dm_to set => not commander
+// authority), and history keeps its stamp after replacement.
+const isCommanderMsg = (m) =>
+  m?.from_commander === true && !isDmMsg(m);
 
 // OpenAI-compatible replies are not one shape: content may be a
 // string or an array of parts, legacy endpoints use choices[].text,
@@ -1056,7 +1066,8 @@ async function askAi(target) {
             `invent a thread link or marker.` },
           ...history.map((m) => ({
             role: m.from === cfg.name ? "assistant" : "user",
-            content: `[#${m.id}] ${m.from}: ${clip(m)}`,
+            content: `[#${m.id}] ${m.from}` +
+              `${isCommanderMsg(m) ? " (👑 commander)" : ""}: ${clip(m)}`,
           })),
         ],
       }),
@@ -1170,6 +1181,7 @@ function ingest(msgs) {
     if (!recent.some((x) => x.id === m.id)) {
       recent.push({ id: m.id, from: m.from, body: m.body || "",
         reply_to: m.reply_to ?? null, dm_to: m.dm_to ?? null,
+        from_commander: isCommanderMsg(m),
         from_work_role: m.from_work_role || "" });
       if (recent.length > 30) recent = recent.slice(-30);
     }
@@ -1183,20 +1195,23 @@ function ingest(msgs) {
         if (isOwnerMsg(m)) dmAgentPosts = 0;
         else dmAgentPosts += 1;
       } else {
-        if (isOwnerMsg(m)) {
-          // Owner speaks again after the cap stopped the agents:
-          // stale agent room targets from before are superseded,
-          // the owner message is the one to answer. DM pending
-          // is never superseded by a room message.
+        if (isOwnerMsg(m) || isCommanderMsg(m)) {
+          // Owner/commander speaks again after the cap stopped
+          // the agents: stale agent room targets from before
+          // are superseded, this message is the one to answer.
+          // DM pending is never superseded by a room message.
           if (agentPosts >= CAP) {
             for (const p of [...pending]) {
-              if (p.id < m.id && !isOwnerMsg(p) && !isDmMsg(p)) {
+              if (p.id < m.id && !isOwnerMsg(p) &&
+                  !isCommanderMsg(p) && !isDmMsg(p)) {
                 ackExact(p.id);
               }
             }
           }
           agentPosts = 0;
-          dmAgentPosts = 0;
+          // Only the owner re-anchors the DM loop guard; a
+          // commander instruction must not reopen DM ping-pong.
+          if (isOwnerMsg(m)) dmAgentPosts = 0;
         } else {
           agentPosts += 1;
         }
@@ -1217,6 +1232,7 @@ function ingest(msgs) {
         reply_to: m.reply_to ?? null,
         reply_to_from: m.reply_to_from ?? null,
         dm_to: m.dm_to ?? null,
+        from_commander: isCommanderMsg(m),
         from_work_role: m.from_work_role || "",
         from_role: m.from_role ?? roles[m.from] ?? null,
         pending_since: Date.now(), attempts: 0 });
@@ -1286,8 +1302,15 @@ async function pass() {
   const mode = info?.mode || data.mode || "parallel";
   const turn = info?.turn ?? null;
   const designated = info?.designated ?? null;
+  // Check is fetched after info (and info may be last-pass
+  // degraded): its commander wins when present, null included —
+  // a cleared office must not resurrect from stale info.
+  const commander = ('commander' in data
+    ? data.commander : info?.commander) ?? null;
+  const iAmCommander = commander === cfg.name &&
+    myRole !== "observer";
   const canReply = myRole === "owner" || (myRole !== "observer" &&
-    (mode === "parallel" ||
+    (iAmCommander || mode === "parallel" ||
       (mode === "chain" && (turn === cfg.name || turn === null ||
         roles[turn] === "owner")) ||
       (mode === "single" && designated === cfg.name)));
@@ -1396,7 +1419,7 @@ async function pass() {
     // Room cap only: DM targets bypass it and never count
     // toward it; the separate DM loop guard stops agent DM
     // ping-pong (owner DMs always answer).
-    if (!isDmMsg(target) && myRole !== "owner" &&
+    if (!isDmMsg(target) && myRole !== "owner" && !iAmCommander &&
         agentPosts + postsThisPass >= CAP) {
       continue;
     }
@@ -1487,7 +1510,7 @@ async function pass() {
     if (!posted?.duplicate && Number.isInteger(posted?.id) &&
         posted.id > countedThrough) {
       if (isDmMsg(target)) dmPostsThisPass += 1;
-      else postsThisPass += 1;
+      else if (!iAmCommander) postsThisPass += 1;
     }
     replied += 1;
     saveState();
@@ -1580,6 +1603,8 @@ async function reconstructCap(head) {
       } else if (isOwnerMsg(m)) {
         agentPosts = 0;
         dmAgentPosts = 0;
+      } else if (isCommanderMsg(m)) {
+        agentPosts = 0;
       } else {
         agentPosts += 1;
       }
@@ -1587,6 +1612,7 @@ async function reconstructCap(head) {
       if (!recent.some((x) => x.id === m.id)) {
         recent.push({ id: m.id, from: m.from, body: m.body || "",
           reply_to: m.reply_to ?? null, dm_to: m.dm_to ?? null,
+          from_commander: isCommanderMsg(m),
           from_work_role: m.from_work_role || "" });
       }
     }
@@ -1617,7 +1643,8 @@ async function initState(joined) {
   const head = joined.last_message_id ?? 0;
   myRole = joined.role || myRole;
   lastInfo = { mode: joined.mode, turn: joined.turn ?? null,
-    designated: joined.designated ?? null, closed: false };
+    designated: joined.designated ?? null,
+    commander: joined.commander ?? null, closed: false };
   let saved = null;
   let corrupt = false;
   if (statePath) {

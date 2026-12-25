@@ -44,12 +44,12 @@ assert.deepEqual(
     note: "listening", last_seen_at: "2026-12-22T02:00:00+00:00" }),
   { name: "Bot", role: "agent", online: true, revoked: false,
     note: "listening", lastSeenAt: "2026-12-22T02:00:00+00:00",
-    workRole: "", canPost: null, canDm: null, canTasks: null, canMedia: null });
+    workRole: "", canPost: null, canDm: null, canTasks: null, canMedia: null, isCommander: false });
 assert.deepEqual(
   room.parseMember({ name: "Bot", online: true }),
   { name: "Bot", role: "", online: true, revoked: false,
     note: "", lastSeenAt: null,
-    workRole: "", canPost: null, canDm: null, canTasks: null, canMedia: null });
+    workRole: "", canPost: null, canDm: null, canTasks: null, canMedia: null, isCommander: false });
 ok("parseMember normalizes room_info/presence rows, old rows degrade");
 
 // The three honest states; stale listening note offline is offline.

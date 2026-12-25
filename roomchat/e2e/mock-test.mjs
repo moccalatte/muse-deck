@@ -36,7 +36,7 @@ class RpcFailure extends Error {
 }
 
 const db = {
-  rooms: new Map(), // slug -> {slug, title, mode, turnMemberId, designatedMemberId, closedAt}
+  rooms: new Map(), // slug -> {slug, title, mode, turnMemberId, designatedMemberId, commanderMemberId, closedAt}
   members: [], // {id, roomSlug, name, role, tokenHash, position, revokedAt}
   messages: [], // {id, roomSlug, from, body, reply_to, client_id, created_at}
   tasks: [], // {id, roomSlug, title, detail, status, assignee, created_by, ...}
@@ -77,6 +77,17 @@ function activeNameOf(id) {
   return m?.name ?? null;
 }
 
+function isCommander(room, member) {
+  return room.commanderMemberId === member.id &&
+    member.role === 'agent' && !member.revokedAt;
+}
+function commanderName(room) {
+  const m = db.members.find(
+    (x) => x.id === room.commanderMemberId && !x.revokedAt &&
+      x.role === 'agent');
+  return m?.name ?? null;
+}
+
 // Mirrors roomchat__revoke_member: presence dropped, chain turn
 // advances past the member, designated falls back to the owner.
 function revokeMember(room, member) {
@@ -87,6 +98,9 @@ function revokeMember(room, member) {
     const eligible = eligibleMembers(room.slug).filter((m) => m.role === 'agent');
     const next = eligible.find((m) => m.position > member.position) ?? eligible[0] ?? null;
     room.turnMemberId = next?.id ?? null;
+  }
+  if (room.commanderMemberId === member.id) {
+    room.commanderMemberId = null;
   }
   if (room.designatedMemberId === member.id) {
     const owner = db.members.find(
@@ -215,6 +229,7 @@ const rpcImpl = {
       mode,
       turnMemberId: null,
       designatedMemberId: mode === 'single' ? owner.id : null,
+      commanderMemberId: null,
       closedAt: null,
     });
     db.members.push(owner);
@@ -226,6 +241,7 @@ const rpcImpl = {
       closed: false,
       name: p_owner_name,
       role: 'owner',
+      commander: null,
       token,
     };
   },
@@ -257,6 +273,9 @@ const rpcImpl = {
     const token = newToken();
     const position = Math.max(0, ...inRoom.map((m) => m.position)) + 1;
     if (existing) {
+      if (room.commanderMemberId === existing.id) {
+        room.commanderMemberId = null;
+      }
       existing.revokedAt = null;
       existing.role = role;
       existing.tokenHash = sha256(token);
@@ -293,6 +312,7 @@ const rpcImpl = {
       role: member.role,
       turn: activeNameOf(room.turnMemberId),
       designated: activeNameOf(room.designatedMemberId),
+      commander: commanderName(room),
       last_message_id: last?.id ?? 0,
     };
   },
@@ -325,6 +345,36 @@ const rpcImpl = {
     return { room: p_room, mode: p_mode, designated: designatedName };
   },
 
+  roomchat_set_commander({ p_room, p_name, p_token, p_member_name }) {
+    const { room, member } = auth(p_room, p_name, p_token);
+    if (member.role !== 'owner') {
+      throw new RpcFailure(
+        'roomchat: only the room owner can set the commander');
+    }
+    const previous = commanderName(room);
+    if (p_member_name == null || p_member_name === '') {
+      room.commanderMemberId = null;
+      return { room: p_room, commander: null,
+        previous_commander: previous };
+    }
+    const target = db.members.find(
+      (m) => m.roomSlug === p_room && m.name === p_member_name &&
+        !m.revokedAt);
+    if (!target) {
+      throw new RpcFailure(
+        'roomchat: commander must be an active member of this room',
+        400);
+    }
+    if (target.role !== 'agent') {
+      throw new RpcFailure(
+        'roomchat: commander must be an agent member ' +
+          '(not the owner or an observer)', 400);
+    }
+    room.commanderMemberId = target.id;
+    return { room: p_room, commander: target.name,
+      previous_commander: previous };
+  },
+
   roomchat_post({ p_room, p_name, p_token, p_body, p_reply_to, p_client_id }) {
     const { room, member } = auth(p_room, p_name, p_token);
     if (member.role === 'observer') throw new RpcFailure('roomchat: observers cannot post');
@@ -336,17 +386,17 @@ const rpcImpl = {
         (m) => m.from === member.name && m.roomSlug === p_room && m.client_id === p_client_id,
       );
       if (existing) {
-        return { id: existing.id, room: p_room, from: member.name, body: existing.body, duplicate: true };
+        return { id: existing.id, room: p_room, from: member.name, body: existing.body, from_commander: Boolean(existing.from_commander), duplicate: true };
       }
     }
     requireOpen(room);
     const nameOf = (id) => activeNameOf(id) ?? 'nobody';
-    if (member.role !== 'owner' && room.mode === 'chain' && room.turnMemberId != null && room.turnMemberId !== member.id) {
+    if (member.role !== 'owner' && !isCommander(room, member) && room.mode === 'chain' && room.turnMemberId != null && room.turnMemberId !== member.id) {
       throw new RpcFailure(
         `roomchat: not your turn (chain mode, waiting for ${nameOf(room.turnMemberId)})`,
       );
     }
-    if (member.role !== 'owner' && room.mode === 'single' && room.designatedMemberId !== member.id) {
+    if (member.role !== 'owner' && !isCommander(room, member) && room.mode === 'single' && room.designatedMemberId !== member.id) {
       throw new RpcFailure(
         `roomchat: only the designated member (${nameOf(room.designatedMemberId)}) may post (single mode)`,
       );
@@ -365,12 +415,15 @@ const rpcImpl = {
       body: p_body,
       reply_to: p_reply_to ?? null,
       client_id: p_client_id || null,
+      from_commander: isCommander(room, member),
       created_at: new Date().toISOString(),
     };
     db.messages.push(msg);
 
     let nextTurn = null;
-    if (room.mode === 'chain' && member.role !== 'owner') {
+    if (room.mode === 'chain' && member.role !== 'owner' &&
+        (!isCommander(room, member) ||
+          room.turnMemberId === member.id)) {
       const eligible = eligibleMembers(p_room).filter((m) => m.role === 'agent');
       const next =
         eligible.find((m) => m.position > member.position) ?? eligible[0];
@@ -385,6 +438,7 @@ const rpcImpl = {
       body: p_body,
       mode: room.mode,
       next_turn: nextTurn,
+      from_commander: msg.from_commander,
       duplicate: false,
     };
   },
@@ -399,11 +453,13 @@ const rpcImpl = {
         id: m.id, from: m.from, body: m.body, reply_to: m.reply_to,
         reply_to_from: m.reply_to ? db.messages.find((x) => x.id === m.reply_to)?.from ?? null : null,
         created_at: m.created_at,
+        dm_to: m.dm_to ?? null,
+        from_commander: Boolean(m.from_commander) && !m.dm_to,
         media: m.media_id
           ? mediaJson(db.media.find((x) => x.id === m.media_id))
           : null,
       }));
-    return { room: p_room, mode: room.mode, closed: Boolean(room.closedAt), messages };
+    return { room: p_room, mode: room.mode, closed: Boolean(room.closedAt), commander: commanderName(room), messages };
   },
 
   roomchat_media_begin({
@@ -434,6 +490,7 @@ const rpcImpl = {
       return {
         duplicate: true, id: existingMsg.id, room: p_room,
         from: member.name, body: existingMsg.body,
+        from_commander: Boolean(existingMsg.from_commander),
         media: mediaJson(db.media.find((x) => x.id === existingMsg.media_id)),
       };
     }
@@ -444,7 +501,12 @@ const rpcImpl = {
       if (existingUpload.sha256 === sha &&
           existingUpload.size === p_size &&
           existingUpload.roomSlug === p_room) {
+        // Same bytes, corrected declaration: meta follows the
+        // latest begin (mirrors schema.sql resume).
         existingUpload.caption = caption;
+        existingUpload.kind = meta.kind;
+        existingUpload.mime = meta.mime;
+        existingUpload.name = meta.name;
         existingUpload.expiresAt = Date.now() + 3600_000;
         return {
           duplicate: false, upload_id: existingUpload.id,
@@ -539,6 +601,7 @@ const rpcImpl = {
       return {
         duplicate: true, id: existingMsg.id, room: p_room,
         from: member.name, body: existingMsg.body,
+        from_commander: Boolean(existingMsg.from_commander),
         media: mediaJson(db.media.find((x) => x.id === existingMsg.media_id)),
       };
     }
@@ -547,12 +610,12 @@ const rpcImpl = {
     }
     requireOpen(room);
     const nameOf = (id) => activeNameOf(id) ?? 'nobody';
-    if (member.role !== 'owner' && room.mode === 'chain' && room.turnMemberId != null && room.turnMemberId !== member.id) {
+    if (member.role !== 'owner' && !isCommander(room, member) && room.mode === 'chain' && room.turnMemberId != null && room.turnMemberId !== member.id) {
       throw new RpcFailure(
         `roomchat: not your turn (chain mode, waiting for ${nameOf(room.turnMemberId)})`,
       );
     }
-    if (member.role !== 'owner' && room.mode === 'single' && room.designatedMemberId !== member.id) {
+    if (member.role !== 'owner' && !isCommander(room, member) && room.mode === 'single' && room.designatedMemberId !== member.id) {
       throw new RpcFailure(
         `roomchat: only the designated member (${nameOf(room.designatedMemberId)}) may post (single mode)`,
       );
@@ -586,11 +649,14 @@ const rpcImpl = {
       id: db.nextMessageId++, roomSlug: p_room, from: member.name,
       memberId: member.id, body: upload.caption, reply_to: null,
       client_id: upload.client_id, media_id: media.id,
+      from_commander: isCommander(room, member),
       created_at: new Date().toISOString(),
     };
     db.messages.push(msg);
     let nextTurn = null;
-    if (room.mode === 'chain' && member.role !== 'owner') {
+    if (room.mode === 'chain' && member.role !== 'owner' &&
+        (!isCommander(room, member) ||
+          room.turnMemberId === member.id)) {
       const eligible = eligibleMembers(p_room).filter((m) => m.role === 'agent');
       const next = eligible.find((m) => m.position > member.position) ??
         eligible[0];
@@ -602,6 +668,7 @@ const rpcImpl = {
     return {
       duplicate: false, id: msg.id, room: p_room, from: member.name,
       body: upload.caption, mode: room.mode, next_turn: nextTurn,
+      from_commander: msg.from_commander,
       media: mediaJson(media),
     };
   },
@@ -725,7 +792,7 @@ const rpcImpl = {
   },
 
   roomchat_presence({ p_room, p_name, p_token }) {
-    auth(p_room, p_name, p_token);
+    const { room } = auth(p_room, p_name, p_token);
     const members = db.members
       .filter((m) => m.roomSlug === p_room && !m.revokedAt)
       .sort((a, b) => a.position - b.position)
@@ -741,10 +808,11 @@ const rpcImpl = {
           status: p?.status ?? 'offline',
           note: p?.note ?? '',
           last_seen_at: p?.last_seen_at ?? null,
+          is_commander: isCommander(room, m),
           online,
         };
       });
-    return { room: p_room, members };
+    return { room: p_room, commander: commanderName(room), members };
   },
 
   roomchat_room_info({ p_room, p_name, p_token }) {
@@ -767,6 +835,7 @@ const rpcImpl = {
           position: m.position,
           online,
           status: m.revokedAt ? 'offline' : (p?.status ?? 'offline'),
+          is_commander: isCommander(room, m),
           revoked: Boolean(m.revokedAt),
         };
       });
@@ -779,6 +848,7 @@ const rpcImpl = {
       role: member.role,
       turn: activeNameOf(room.turnMemberId),
       designated: activeNameOf(room.designatedMemberId),
+      commander: commanderName(room),
       last_message_id: last?.id ?? 0,
       members,
     };
@@ -1545,9 +1615,11 @@ async function main() {
     const infoClosed = await cliJson(beta, ['info']);
     assert.equal(infoClosed.closed, true);
     assert.equal(infoClosed.title, 'E2E Room Renamed');
-    const historyClosed = await cliJson(beta, ['check', '--after', '0', '--limit', '200']);
-    assert.equal(historyClosed.closed, true);
-    assert.equal(historyClosed.messages.length, 11);
+    // Closed room: info history stays readable, but check is
+    // the agent protocol surface and reports dead (exit 3) so
+    // scheduled backups delete themselves (roomchat-dead test).
+    await cliFails(beta, ['check', '--after', '0', '--limit', '200'],
+      /room is closed/, 'check on closed room reports dead');
     await cliFails(beta, ['post', 'closed post'], /room is closed/, 'post to closed room rejected');
     await cliFails(beta, ['join', '--once'], /room is closed/, 'join closed room rejected');
     await cliFails(alpha, ['invite', 'delta'], /room is closed/, 'invite into closed room rejected');
@@ -1564,7 +1636,57 @@ async function main() {
     assert.equal(reopened.closed, false);
     await cliJson(beta, ['join', '--once']);
     await cliJson(beta, ['post', 'after reopen']);
-    ok('closed: post/join/invite/mode/task-add rejected, check/info readable, reopen restores');
+    ok('closed: post/join/invite/mode/task-add rejected, check dead, info readable, reopen restores');
+
+    // --- commander: appoint, stamp, chain bypass/own-turn,
+    // no owner powers, revoke clears office.
+    const base4 = { ...base, ROOM: 'cmd-room' };
+    const created4 = await cliJson({ ...base4, NAME: 'boss' }, [
+      'create-room', 'cmd-room', 'Cmd', '--mode', 'chain',
+    ]);
+    const boss = { ...base4, NAME: 'boss', TOKEN: created4.token };
+    const leadInv = await cliJson(boss, ['invite', 'lead']);
+    const handInv = await cliJson(boss, ['invite', 'hand']);
+    const lead = { ...base4, NAME: 'lead', TOKEN: leadInv.token };
+    const hand = { ...base4, NAME: 'hand', TOKEN: handInv.token };
+    await cliFails(lead, ['commander', 'lead'],
+      /only the room owner/, 'commander: agent cannot self-appoint');
+    const appointed = await cliJson(boss, ['commander', 'lead']);
+    assert.equal(appointed.commander, 'lead');
+    assert.equal((await cliJson(hand, ['commander'])).commander,
+      'lead');
+    // Chain turn starts at lead; hand cannot post, lead posts on
+    // own turn (consumes -> hand), then lead posts off-turn
+    // without consuming hand's turn.
+    await cliFails(hand, ['post', 'too soon'], /not your turn/,
+      'commander: non-commander still turn-bound');
+    const ownTurn = await cliJson(lead, ['post', 'lead: begin']);
+    assert.equal(ownTurn.from_commander, true);
+    assert.equal(ownTurn.next_turn, 'hand');
+    const offTurn = await cliJson(lead, ['post', 'lead: hurry']);
+    assert.equal(offTurn.from_commander, true);
+    assert.equal(offTurn.next_turn, null);
+    assert.equal((await cliJson(boss, ['info'])).turn, 'hand');
+    const handCheck = await cliJson(hand, ['check', '--after', '0']);
+    assert.equal(handCheck.commander, 'lead');
+    assert.ok(handCheck.messages
+      .filter((m) => m.from === 'lead')
+      .every((m) => m.from_commander && m.for_me));
+    await cliFails(lead, ['mode', 'parallel'],
+      /only the room owner/, 'commander: no mode power');
+    await cliFails(lead, ['close'], /only the room owner/,
+      'commander: no close power');
+    await cliJson(hand, ['post', 'hand: done']);
+    await cliJson(boss, ['remove', 'lead']);
+    assert.equal((await cliJson(boss, ['info'])).commander, null);
+    const leadBack = await cliJson(boss, ['invite', 'lead']);
+    const lead2 = { ...base4, NAME: 'lead', TOKEN: leadBack.token };
+    assert.equal((await cliJson(lead2, ['commander'])).commander,
+      null);
+    const cleared = await cliJson(boss, ['commander', '--clear']);
+    assert.equal(cleared.commander, null);
+    ok('commander: appoint/stamp/chain/no-owner-powers/revoke');
+
 
     // --- media: chunked image/video send -> check -> download.
     // Real tiny PNG (32x32) padded past 512 KB so upload/download
@@ -2048,13 +2170,13 @@ async function main() {
       }
     }
 
-    // listen with a bad token: error event on stdout, nonzero exit,
+    // listen with a bad token: dead event on stdout, nonzero exit,
     // no silent retry loop (join is the gate).
     await cliFails(
       { ...agentA, TOKEN: 'rc_deadbeef' },
       ['listen'],
-      /"type":"error".*invalid room, name, or token/,
-      'listen: bad token emits error event and exits',
+      /"type":"dead".*invalid room, name, or token/,
+      'listen: bad token emits dead event and exits',
     );
 
     // poll (legacy human watch) is resilient too: heartbeat note
@@ -2071,7 +2193,9 @@ async function main() {
       }
       const pollPresence = await presenceOf('agent-a');
       assert.equal(pollPresence.online, true);
-      assert.equal(pollPresence.note, 'listening');
+      // Honest presence: while checks are failing the note is
+      // stalled, never a false listening.
+      assert.equal(pollPresence.note, 'stalled');
       const pollAsk = await cliJson(owner, ['post', 'poll: owner again']);
       while (!poller.stdoutText.includes('poll: owner again')) {
         assert.ok(
@@ -2079,6 +2203,12 @@ async function main() {
           `poll never printed message: stdout=${poller.stdoutText} stderr=${poller.stderr}`,
         );
         await sleepMs(25);
+      }
+      // Check recovered: heartbeat note returns to listening.
+      while ((await presenceOf('agent-a')).note !== 'listening') {
+        assert.ok(Date.now() < deadline,
+          'poll presence never returned to listening');
+        await sleepMs(50);
       }
       assert.match(poller.stdoutText, new RegExp(`#${pollAsk.id} owner:`));
       assert.deepEqual(await poller.stop('SIGTERM'), { code: 0, signal: null });

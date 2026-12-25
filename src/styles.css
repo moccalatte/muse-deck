@@ -1034,6 +1034,8 @@ html[data-theme="dark"] .room-warn { background: rgba(255,159,10,.18); }
 .room-channel-chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
 .room-channel-close { border: none; background: transparent; color: var(--ink-2); border-radius: 980px; width: 26px; height: 26px; font-size: 0.875rem; }
 .room-channel-close:hover { background: var(--fill); color: var(--ink); }
+.room-commander-badge { background: rgba(255,149,0,.18); color: #9a5b00; }
+html[data-theme="dark"] .room-commander-badge { color: #ffb340; }
 .room-work-role { padding: 1px 7px; border-radius: 980px; background: rgba(52,199,89,.16); color: #1d7a3a; font-size: 0.6875rem; font-weight: 650; white-space: nowrap; }
 html[data-theme="dark"] .room-work-role { color: var(--success); }
 .room-perm-summary { color: var(--warning, #9a5b00); }

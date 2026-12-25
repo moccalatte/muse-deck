@@ -35,6 +35,9 @@ export interface MemberInfo {
   // is actually running. Joining once heartbeats online with an
   // empty note, so online alone must never read as "can reply".
   note: string; lastSeenAt: string | null;
+  // Commander office (owner-appointed, one per room). Role stays
+  // "agent"; absent on old schemas = false, never guessed.
+  isCommander: boolean;
 }
 interface RawMember {
   name: string; role?: string; online?: boolean; revoked?: boolean;
@@ -42,6 +45,7 @@ interface RawMember {
   work_role?: string | null;
   can_post?: boolean | null; can_dm?: boolean | null;
   can_tasks?: boolean | null; can_media?: boolean | null;
+  is_commander?: boolean | null;
 }
 export type MemberPermission = "canPost" | "canDm" | "canTasks" | "canMedia";
 /** Only an explicit false locks; absent (old schema) allows. */
@@ -63,7 +67,8 @@ export function normalizeWorkRole(raw: unknown): string | null {
 }
 interface RoomInfo {
   title?: string; mode?: string; closed?: boolean; role?: string;
-  turn?: string | null; designated?: string | null; members?: RawMember[];
+  turn?: string | null; designated?: string | null;
+  commander?: string | null; members?: RawMember[];
 }
 
 /** Normalize one member row from room_info or presence (both
@@ -78,6 +83,7 @@ export function parseMember(m: RawMember): MemberInfo {
     canPost: perm(m.can_post), canDm: perm(m.can_dm),
     canTasks: perm(m.can_tasks), canMedia: perm(m.can_media),
     note: typeof m.note === "string" ? m.note : "",
+    isCommander: m.is_commander === true,
     lastSeenAt: typeof m.last_seen_at === "string" && m.last_seen_at
       ? m.last_seen_at : null,
   };
@@ -98,7 +104,8 @@ export function mergePresenceNotes(
       workRole: m.workRole || p.workRole,
       canPost: m.canPost ?? p.canPost, canDm: m.canDm ?? p.canDm,
       canTasks: m.canTasks ?? p.canTasks,
-      canMedia: m.canMedia ?? p.canMedia };
+      canMedia: m.canMedia ?? p.canMedia,
+      isCommander: m.isCommander || p.isCommander };
   });
 }
 
@@ -371,6 +378,9 @@ interface RoomMessage {
    *  filter below is the second wall, never the only one. */
   dm_to?: string | null;
   from_work_role?: string | null;
+  /** Server stamp: posted in the room while holding the
+   *  commander office. DMs are never stamped. */
+  from_commander?: boolean | null;
 }
 
 /** Which conversation the chat card shows: the room, or one DM. */
@@ -3624,6 +3634,14 @@ export function initRoomchat(
       if (!m.revoked && (ownerControls || m.name === entry.name)) {
         actions.push(`<button class="mini-btn" type="button" data-member-action="rename" data-member="${esc(m.name)}"${dis}>${esc(t("roomRenameMember"))}</button>`);
       }
+      // Commander office: owner appoints/replaces/clears. Only an
+      // active agent who may post can hold it (server enforces;
+      // the button simply never offers an ineligible member).
+      if (!m.revoked && ownerControls && m.role === "agent" &&
+          m.name !== entry.name &&
+          (m.isCommander || memberCan(m, "canPost"))) {
+        actions.push(`<button class="mini-btn" type="button" data-member-action="commander" data-member="${esc(m.name)}"${dis}>${esc(t(m.isCommander ? "roomCommanderRemove" : "roomCommanderMake"))}</button>`);
+      }
       const flip = nextMemberRole(m.role);
       if (!m.revoked && ownerControls && flip && m.name !== entry.name) {
         actions.push(`<button class="mini-btn" type="button" data-member-action="role" data-member="${esc(m.name)}"${dis}>${esc(t(flip === "observer" ? "roomMakeObserver" : "roomMakeAgent"))}</button>`);
@@ -3648,6 +3666,7 @@ export function initRoomchat(
       return `<div class="room-member-row${m.revoked ? " revoked" : ""}">` +
         `<span class="room-member-main"><span aria-hidden="true">${memberPresenceMark(presenceOf(m))}</span> ` +
         `<strong>${esc(m.name)}</strong>${m.name === entry.name ? ` <span class="room-badge">${esc(t("roomYouBadge"))}</span>` : ""}` +
+        `${m.isCommander && !m.revoked ? ` <span class="room-badge room-commander-badge">${esc(t("roomCommanderBadge"))}</span>` : ""}` +
         `${m.workRole ? ` <span class="room-work-role">${esc(m.workRole)}</span>` : ""}` +
         `<span class="room-member-meta">${esc(label)}` +
         `${advOpen && !hasLink && !m.revoked ? ` · ${esc(t("roomNoLinkStored"))}` : ""}</span>` +
@@ -4208,8 +4227,12 @@ export function initRoomchat(
         members = members.map((m) => m.name === name
           ? { ...m, workRole: values.workRole,
               canPost: values.canPost, canDm: values.canDm,
-              canTasks: values.canTasks, canMedia: values.canMedia }
+              canTasks: values.canTasks, canMedia: values.canMedia,
+              isCommander: values.canPost ? m.isCommander : false }
           : m);
+        if (!values.canPost && info?.commander === name) {
+          info.commander = null;
+        }
         membersSig = "";
         renderAll();
         announce(t("roomPermSaved", { name }));
@@ -4219,6 +4242,40 @@ export function initRoomchat(
         const link = entry.links[name];
         if (!link) { status(t("roomNoLinkStored")); return; }
         downloadInvite(name, link, action === "invite-txt" ? "txt" : "env");
+      } else if (action === "commander") {
+        const member = members.find((m) => m.name === name);
+        if (!member) return;
+        // Previous schema has room_info but no commander field:
+        // explain the re-Run at click time, never confirm-then-404.
+        if (info && !("commander" in info)) {
+          announce(t("roomSchemaOutdated"));
+          return;
+        }
+        const clearing = member.isCommander;
+        const yes = await askModal({
+          title: t(clearing ? "roomCommanderRemoveTitle"
+            : "roomCommanderConfirmTitle", { name }),
+          body: t(clearing ? "roomCommanderRemoveBody"
+            : "roomCommanderConfirmBody", { name }),
+          confirmLabel: t(clearing ? "roomCommanderRemove"
+            : "roomCommanderMake"),
+        });
+        if (yes === null || active() !== entry) return;
+        const data = await rpc(store, "roomchat_set_commander", {
+          ...auth(entry),
+          p_member_name: clearing ? null : name,
+        }) as { commander?: string | null };
+        const now = typeof data?.commander === "string"
+          ? data.commander : null;
+        members = members.map((m) =>
+          ({ ...m, isCommander: m.name === now }));
+        if (info) info.commander = now;
+        membersSig = "";
+        renderAll();
+        announce(now
+          ? t("roomCommanderSet", { name: now })
+          : t("roomCommanderCleared", { name }));
+        void poll(true);
       } else if (action === "role") {
         const member = members.find((m) => m.name === name);
         const target = member ? nextMemberRole(member.role) : null;
@@ -4236,7 +4293,12 @@ export function initRoomchat(
         await rpc(store, "roomchat_set_role",
           { ...auth(entry), p_member_name: name, p_role: target });
         members = members.map((m) =>
-          m.name === name ? { ...m, role: target } : m);
+          m.name === name ? { ...m, role: target,
+            isCommander: target === "observer" ? false
+              : m.isCommander } : m);
+        if (target === "observer" && info?.commander === name) {
+          info.commander = null;
+        }
         membersSig = "";
         renderAll();
         announce(t("roomRoleChanged",
@@ -4323,6 +4385,7 @@ export function initRoomchat(
         if (replyTo?.from === name) replyTo = { ...replyTo, from: newName };
         if (info?.turn === name) info.turn = newName;
         if (info?.designated === name) info.designated = newName;
+        if (info?.commander === name) info.commander = newName;
         if (isSelf) {
           // Migrate the bridge config to the new entry key, or
           // seated accounts/cursor vanish after self-rename. The
@@ -4367,6 +4430,7 @@ export function initRoomchat(
           membersSig = "";
         }
         delete entry.links[name];
+        if (info?.commander === name) info.commander = null;
         members = members.filter((m) => m.name !== name);
         persist();
         membersSig = "";
@@ -5149,6 +5213,8 @@ export function initRoomchat(
         row.innerHTML = `<div class="room-msg-head">` +
           `<span class="room-msg-avatar" aria-hidden="true">${esc(agentInitials(from))}</span>` +
           `<strong class="room-msg-name">${esc(from)}</strong>` +
+          (m.from_commander === true && !m.dm_to
+            ? `<span class="room-badge room-commander-badge">${esc(t("roomCommanderBadge"))}</span>` : "") +
           (workRole ? `<span class="room-work-role">${esc(workRole)}</span>` : "") +
           (time ? `<span class="room-msg-time">· ${esc(time)}</span>` : "") +
           `<span class="room-msg-actions">` +
@@ -6511,6 +6577,11 @@ export function initRoomchat(
       }
       if (entry.mode === "single" && info?.designated) {
         parts.push(t("roomDesignatedNow", { name: info.designated }));
+      }
+      const commanderName = info?.commander ||
+        members.find((m) => m.isCommander && !m.revoked)?.name;
+      if (commanderName) {
+        parts.push(t("roomCommanderNow", { name: commanderName }));
       }
       const openTasks = tasks.filter((x) => x.status !== "done").length;
       if (openTasks) parts.push(t("roomStripTasks", { count: openTasks }));
