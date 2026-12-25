@@ -40,6 +40,10 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/></svg>
     </button>
     <span class="rail-spacer" aria-hidden="true"></span>
+    <button id="announcement-open" class="rail-btn" type="button"
+      data-i18n-aria="announcementOpen" data-i18n-title="announcementOpen" aria-label="What's new in v0.5.0" title="What's new in v0.5.0">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h3l7 4V6l-7 4H4z"/><path d="M17.5 9.5a4 4 0 0 1 0 5M7 14l1.2 5h2.3L9.4 14.4"/></svg>
+    </button>
     <button id="decision-bell" class="rail-btn bell-btn" type="button"
       data-i18n-aria="decisionInbox" data-i18n-title="decisionInbox" aria-label="Needs your decision" title="Needs your decision">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 1 0-12 0c0 6-2.5 7-2.5 7h17S18 15 18 9"/><path d="M10 20a2.2 2.2 0 0 0 4 0"/></svg>
@@ -745,6 +749,31 @@
       <button id="tour-back" class="btn btn-secondary" type="button"></button>
       <button id="tour-next" class="btn btn-primary" type="button"></button>
     </div>
+  </div>
+</div>
+
+<!-- Announcement board (v0.5.0): shown on every launch, closing
+     only hides it for the session; the rail megaphone reopens it.
+     Scrollable flex backdrop + margin:auto card, same anti-clipping
+     pattern as the modal (see AGENTS.md). Content is rendered by
+     main.ts from announcement.ts + i18n.ts in the app language. -->
+<div id="announcement" class="hidden" role="dialog" aria-modal="true" aria-labelledby="announcement-title">
+  <div id="announcement-card">
+    <header class="announcement-head">
+      <div class="announcement-head-main">
+        <h2 id="announcement-title" data-i18n="announcementTitle">Welcome to Muse Deck v0.5.0</h2>
+        <p id="announcement-intro" class="note" data-i18n="announcementIntro"></p>
+      </div>
+      <button id="announcement-close-x" class="icon-btn" type="button" data-i18n-aria="announcementClose" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </header>
+    <div id="announcement-body" tabindex="0"></div>
+    <footer class="announcement-actions">
+      <p class="note announcement-note" data-i18n="announcementEveryLaunchNote"></p>
+      <div class="announcement-buttons">
+        <button id="announcement-join" class="btn announcement-join" type="button" data-i18n="announcementJoinGroup">Join WhatsApp group ↗</button>
+        <button id="announcement-close" class="btn btn-primary" type="button" data-i18n="announcementClose">Close</button>
+      </div>
+    </footer>
   </div>
 </div>
 

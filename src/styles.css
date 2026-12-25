@@ -764,6 +764,64 @@ html[data-theme="dark"] #status-route.route-fail { color: var(--danger); }
 .tour-spacer { flex: 1; }
 .tour-actions .btn { min-height: 30px; font-size: 0.8125rem; }
 
+/* ---------- announcement board (v0.5.0) ---------- */
+/* Scrollable flex backdrop + margin:auto card, vh->dvh fallback,
+   JS innerHeight clamp in fitAnnouncement(): the footer buttons
+   (Join / Close) can never clip off-screen, same rule as modal. */
+#announcement {
+  position: fixed; inset: 0; z-index: 75;
+  background: rgba(0,0,0,0.45);
+  display: flex; overflow-y: auto; overscroll-behavior: contain; padding: 16px;
+}
+#announcement-card {
+  margin: auto; width: min(640px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  min-height: 0;
+  display: flex; flex-direction: column;
+  background: var(--surface); color: var(--ink);
+  border-radius: 20px; padding: 20px 22px;
+  box-shadow: var(--shadow-float);
+}
+.announcement-head { display: flex; align-items: flex-start; gap: 10px; flex: none; }
+.announcement-head-main { flex: 1; min-width: 0; }
+.announcement-head h2 { font-size: 1.25rem; letter-spacing: -0.02em; overflow-wrap: anywhere; }
+.announcement-head .note { margin-top: 5px; font-size: 0.8125rem; line-height: 1.5; }
+#announcement-body {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  scrollbar-width: thin; padding-right: 6px; margin-top: 6px;
+}
+.announcement-section h3 {
+  font-size: 0.75rem; font-weight: 700; letter-spacing: 0.04em;
+  text-transform: uppercase; color: var(--accent-link);
+  margin: 16px 0 8px;
+}
+.announcement-section:first-child h3 { margin-top: 10px; }
+.announcement-item {
+  background: var(--fill); border-radius: 12px;
+  padding: 10px 12px; margin-bottom: 7px;
+}
+.announcement-item h4 { font-size: 0.875rem; font-weight: 600; overflow-wrap: anywhere; }
+.announcement-item p {
+  color: var(--ink-2); font-size: 0.8125rem; line-height: 1.55;
+  margin-top: 3px; overflow-wrap: anywhere;
+}
+.announcement-actions {
+  flex: none; margin-top: 14px; padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+  display: flex; flex-direction: column; gap: 10px;
+}
+.announcement-note { font-size: 0.75rem; line-height: 1.45; }
+.announcement-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+.announcement-buttons .btn { flex: 1 1 180px; min-height: 38px; font-size: 0.875rem; }
+.announcement-join { background: #1faa55; color: #fff; font-weight: 600; }
+.announcement-join:hover { background: #178a45; }
+@media (max-width: 480px) {
+  #announcement { padding: 10px; }
+  #announcement-card { padding: 16px; width: calc(100vw - 20px); }
+  .announcement-buttons .btn { flex-basis: 100%; }
+}
+
 /* ---------- full-screen sheets (account + decision inbox) ---------- */
 .sheet {
   position: fixed; inset: 0; z-index: 65;

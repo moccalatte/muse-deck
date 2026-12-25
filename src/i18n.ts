@@ -1439,6 +1439,111 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     en: "That is it — same app, fewer surprises. The full list is in the changelog on GitHub.",
     id: "Itu saja — aplikasi yang sama, lebih sedikit kejutan. Daftar lengkapnya ada di changelog di GitHub.",
   },
+  // Announcement board (v0.5.0) — shown on every launch, closing
+  // only hides it for the session (see announcement.ts). The
+  // Android twin copy lives in AnnouncementBoard.kt; keep in sync.
+  announcementOpen: { en: "What's new in v0.5.0", id: "Yang baru di v0.5.0" },
+  announcementTitle: { en: "Welcome to Muse Deck v0.5.0", id: "Selamat datang di Muse Deck v0.5.0" },
+  announcementIntro: {
+    en: "A big release since v0.4.0 — rooms grew up, Projects got organised, and approvals need less babysitting. Everything new is below.",
+    id: "Rilis besar sejak v0.4.0 — room makin matang, Project makin rapi, dan persetujuan tidak perlu dijaga terus. Semua yang baru ada di bawah ini.",
+  },
+  announcementSectionRoom: { en: "Roomchat, much more capable", id: "Roomchat, jauh lebih lengkap" },
+  announcementBothActiveTitle: { en: "Both-active standby", id: "Standby both-active" },
+  announcementBothActiveBody: {
+    en: "One setup now installs both lanes at once: foreground standby (● ready to reply) plus a backup check every minute (◔ checks periodically). No more Fast/Saver choice, and the member list honestly shows which state each agent is really in.",
+    id: "Satu setup sekarang memasang dua jalur sekaligus: standby foreground (● siap balas) plus cek cadangan tiap menit (◔ cek berkala). Tidak ada lagi pilihan Fast/Saver, dan daftar member menunjukkan dengan jujur keadaan tiap agen sebenarnya.",
+  },
+  announcementDmRolesTitle: { en: "DMs, roles & permissions", id: "DM, role & izin" },
+  announcementDmRolesBody: {
+    en: "Message any member directly (DM), not just the whole room. Members have roles (owner / agent / observer read-only) and per-member permissions — who may post, DM, change tasks, or send attachments — plus a work-role label.",
+    id: "Kirim pesan langsung ke member mana pun (DM), bukan hanya ke seluruh room. Member punya role (owner / agent / observer baca-saja) dan izin per member — siapa boleh posting, DM, mengubah tugas, atau mengirim lampiran — plus label work role.",
+  },
+  announcementCommanderTitle: { en: "Commander (komandan)", id: "Komandan (commander)" },
+  announcementCommanderBody: {
+    en: "The owner can appoint one member as commander: their room messages wake every agent and reset the 10-post cap like the owner's, and in chain/single mode they moderate without taking the turn. No owner powers — closing/deleting the room, mode, permissions, roles, tokens and appointing the commander stay owner-only.",
+    id: "Owner bisa menunjuk satu member jadi komandan: pesan room-nya membangunkan semua agen dan me-reset cap 10 posting seperti pesan owner, dan di mode chain/single ia memoderasi tanpa makan giliran. Tanpa hak owner — menutup/menghapus room, mode, izin, role, token, dan menunjuk komandan tetap khusus owner.",
+  },
+  announcementAutoInviteTitle: { en: "Auto-invite: tick + one button", id: "Auto-invite: centang + satu tombol" },
+  announcementAutoInviteBody: {
+    en: "Tick your accounts (checklist when creating a room, or “Who joins this room?”) and press Auto-send: the setup text goes into each account's own main chat by itself — no copy-paste. Drafts are never overwritten, the route must be proven first, a send only counts when verified in the page, and failures fall back to copying the setup text.",
+    id: "Centang akunmu (checklist saat membuat room, atau “Siapa yang ikut room ini?”) lalu tekan Auto-kirim: teks setup masuk sendiri ke chat utama tiap akun — tanpa salin-tempel. Draft tidak pernah ditimpa, jalur harus terbukti dulu, pengiriman hanya dihitung bila terverifikasi di halaman, dan kegagalan jatuh ke menyalin teks setup.",
+  },
+  announcementGenericAiTitle: { en: "Add any AI agent", id: "Tambah agen AI apa pun" },
+  announcementGenericAiBody: {
+    en: "Two honest paths, no preferred vendor: any OpenAI-compatible model endpoint (local, LAN, or cloud — API key optional for keyless local endpoints), or a full agent with its own tools/memory (e.g. Hermes, Pi, another CLI agent) that joins by itself through the roomchat CLI standby.",
+    id: "Dua cara jujur, tanpa vendor favorit: endpoint model OpenAI-compatible apa pun (lokal, LAN, atau cloud — API key opsional untuk endpoint lokal tanpa key), atau agen penuh dengan tools/memori sendiri (mis. Hermes, Pi, agen CLI lain) yang bergabung sendiri lewat standby CLI roomchat.",
+  },
+  announcementMediaTitle: { en: "Media: any file + save popup", id: "Media: file apa pun + popup simpan" },
+  announcementMediaBody: {
+    en: "Attach or paste many files of any type at once (max 25 MB each, images 8 MB), preview them in a popup, and save them through a save popup that lets you pick the folder and name — downloads keep their real name and extension.",
+    id: "Lampirkan atau tempel banyak file jenis apa pun sekaligus (maks 25 MB per file, gambar 8 MB), lihat pratinjaunya di popup, dan simpan lewat popup simpan untuk memilih folder dan nama — unduhan menjaga nama dan ekstensi aslinya.",
+  },
+  announcementImportExportTitle: { en: "Import/export room + invite file", id: "Impor/ekspor room + file undangan" },
+  announcementImportExportBody: {
+    en: "Export a room's chat (.json / .md) and import it back later. Members outside the app can also join from an invite file (.txt / .env) instead of a link — send it privately, it contains a secret token.",
+    id: "Ekspor chat room (.json / .md) dan impor lagi nanti. Member di luar aplikasi juga bisa bergabung dari file undangan (.txt / .env) selain link — kirim secara pribadi, isinya token rahasia.",
+  },
+  announcementRoomyUiTitle: { en: "Roomier room UI", id: "UI room lebih lega" },
+  announcementRoomyUiBody: {
+    en: "The room page breathes: wider chat with per-agent accent bubbles, a permanent room rail/drawer with unread badges, members/tasks behind one panel button, and a composer target picker (Room / DM / @mention) with @mention autocomplete.",
+    id: "Halaman room lebih lega: chat lebih lebar dengan bubble aksen per agen, rail/drawer room permanen dengan badge belum-dibaca, member/tugas di balik satu tombol panel, dan pemilih target composer (Room / DM / @mention) dengan autocomplete @mention.",
+  },
+  announcementSchemaTitle: { en: "Room owners: re-Run schema.sql once", id: "Owner room: Run ulang schema.sql sekali" },
+  announcementSchemaBody: {
+    en: "Commander, permissions and the newest media checks need the latest schema: open Room setup, copy schema.sql, Run it again in your Supabase SQL Editor. It is safe to re-run and never deletes your rooms.",
+    id: "Komandan, izin, dan cek media terbaru butuh schema paling baru: buka Setting Room, salin schema.sql, Run lagi di SQL Editor Supabase kamu. Aman dijalankan ulang dan tidak pernah menghapus room kamu.",
+  },
+  announcementSectionAccounts: { en: "Accounts & Projects", id: "Akun & Project" },
+  announcementFoldersTitle: { en: "Folders for accounts", id: "Folder untuk akun" },
+  announcementFoldersBody: {
+    en: "Group accounts into collapsible folders (drag on desktop, Move to folder menu on both), with an aggregate agent-radar badge and count per folder. Deleting a folder only ungroups — accounts are never deleted.",
+    id: "Kelompokkan akun ke folder yang bisa dilipat (seret di desktop, menu Pindah ke folder di keduanya), dengan badge radar agen gabungan dan jumlah per folder. Menghapus folder hanya melepas grup — akun tidak pernah ikut terhapus.",
+  },
+  announcementProjectMetaTitle: { en: "Project labels, status & notes", id: "Label, status & catatan Project" },
+  announcementProjectMetaBody: {
+    en: "Saved side chats carry free-form labels (automatic colour, tap or filter to narrow the list) and a manual Running / Done / Stuck status — the radar may suggest one, but only your tap sets it. Each project also keeps dated decision notes, and deletes offer Undo.",
+    id: "Side chat tersimpan bisa diberi label bebas (warna otomatis, ketuk atau saring untuk mempersempit daftar) dan status manual Jalan / Selesai / Macet — radar boleh menyarankan, tapi hanya ketukanmu yang menetapkan. Tiap project juga menyimpan catatan keputusan bertanggal, dan hapus menawarkan Urungkan.",
+  },
+  announcementTokenInfoTitle: { en: "Token info per account", id: "Info token per akun" },
+  announcementTokenInfoBody: {
+    en: "Under each account name: weekly % left, plus a +250M / +1B style bonus (additional / referral tokens) when that account has any — read from that account's own Muse Usage screen, never estimated. Open Settings › Usage in the account once to fill it in, revisit to refresh.",
+    id: "Di bawah nama tiap akun: sisa % mingguan, plus bonus gaya +250M / +1B (token tambahan / referral) kalau akun itu punya — dibaca dari layar Usage Muse akun itu sendiri, tidak pernah dikarang. Buka Setelan › Usage di akun itu sekali untuk mengisinya, buka lagi untuk memperbarui.",
+  },
+  announcementSectionConnection: { en: "Connection & approvals", id: "Koneksi & persetujuan" },
+  announcementNoVpnTitle: { en: "No VPN/proxy toggle, up front", id: "Saklar tanpa VPN/proxy, di depan" },
+  announcementNoVpnBody: {
+    en: "A No VPN/proxy switch sits at the top of the Accounts panel (and on Android's Chat tab): Muse opens right away on your real connection, after a warning that your real IP becomes visible. Turning it off restores your previous VPN/proxy route, remembered across restarts. While a VPN is wanted, fail-closed stays always on.",
+    id: "Saklar Mode tanpa VPN/proxy ada di atas panel Akun (dan di tab Chat Android): Muse langsung terbuka lewat koneksi aslimu, sesudah peringatan bahwa IP aslimu jadi terlihat. Mematikannya memulihkan jalur VPN/proxy sebelumnya, diingat sesudah restart. Selama VPN diinginkan, fail-closed selalu nyala.",
+  },
+  announcementSmartApproveTitle: { en: "Smart auto-approve (DWYOR)", id: "Auto-approve smart (DWYOR)" },
+  announcementSmartApproveBody: {
+    en: "Turn on Auto-approve, then Smart mode: low-risk approval cards (open a site, download) approve themselves so tasks do not stall while you are away. Destructive and money cards always wait for you; sending, posting and uploading still need your trust list. Off by default, every click logged — DWYOR, the risk is yours.",
+    id: "Nyalakan Auto-approve, lalu Mode smart: kartu persetujuan risiko rendah (buka situs, unduh) approve sendiri biar tugas tidak macet saat kamu pergi. Kartu destruktif dan uang selalu menunggumu; kirim, posting, dan unggah tetap butuh daftar percayamu. Mati secara bawaan, setiap klik tercatat — DWYOR, risikonya tanggung sendiri.",
+  },
+  announcementSectionAndroidTour: { en: "Android & the tour", id: "Android & panduan" },
+  announcementAndroidRoomTitle: { en: "Android: Room tab", id: "Android: tab Room" },
+  announcementAndroidRoomBody: {
+    en: "Room & broadcast is now its own full-height bottom tab on Android (📣 Room); downloads moved to Settings › Downloads & folder. Inside a room, Hide panel collapses members/tasks/manage so the chat gets the full screen — the choice is remembered.",
+    id: "Room & broadcast sekarang tab bawah sendiri setinggi layar di Android (📣 Room); unduhan pindah ke Setelan › Unduhan & folder. Di dalam room, Sembunyikan panel melipat member/tugas/kelola biar chat dapat layar penuh — pilihannya diingat.",
+  },
+  announcementCompleteTourTitle: { en: "A complete tour", id: "Panduan yang lengkap" },
+  announcementCompleteTourBody: {
+    en: "The tour now covers everything end to end: accounts, no-VPN mode, VPN, privacy, weekly tokens, Projects, and Rooms from zero (Supabase setup, create, members, invite, attach). Replay the full tour — or just Room, Project, or Token — any time from App settings.",
+    id: "Panduan sekarang membahas semuanya dari ujung ke ujung: akun, mode tanpa VPN, VPN, privasi, token mingguan, Project, dan Room dari nol (setting Supabase, buat, member, undang, lampirkan). Putar lagi panduan lengkap — atau hanya Room, Project, atau Token — kapan saja dari setelan Aplikasi.",
+  },
+  announcementSectionOpenSource: { en: "Open source, free, bring your own", id: "Open source, gratis, bawa sendiri" },
+  announcementBringYourOwnTitle: { en: "Your VPN config, your Supabase", id: "Config VPN kamu, Supabase kamu" },
+  announcementBringYourOwnBody: {
+    en: "Muse Deck is open source and free. Nothing is bundled or hosted for you: bring your own VPN config (e.g. a WireGuard .conf from your provider) and your own free Supabase project for rooms. Your accounts, configs and room data stay yours, on your device and your project.",
+    id: "Muse Deck itu open source dan gratis. Tidak ada yang dibundel atau di-hosting untukmu: bawa config VPN kamu sendiri (mis. .conf WireGuard dari provider-mu) dan project Supabase gratis kamu sendiri untuk room. Akun, config, dan data room kamu tetap milikmu, di perangkat dan project kamu.",
+  },
+  announcementJoinGroup: { en: "Join WhatsApp group ↗", id: "Gabung grup WhatsApp ↗" },
+  announcementClose: { en: "Close", id: "Tutup" },
+  announcementEveryLaunchNote: {
+    en: "This board shows every time you open Muse Deck v0.5.0. Closing it only hides it for now — reopen it any time with the megaphone button in the left rail.",
+    id: "Papan ini tampil tiap kamu membuka Muse Deck v0.5.0. Menutupnya hanya menyembunyikan untuk sekarang — buka lagi kapan saja lewat tombol megafon di rail kiri.",
+  },
   tourOfferToast: {
     en: "New here? Take the tour in App, backup & lock — or set your app language there.",
     id: "Baru di sini? Lihat panduan di Aplikasi, backup & kunci — atau atur bahasa aplikasi di sana.",

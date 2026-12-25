@@ -491,6 +491,12 @@ class MainActivity : AppCompatActivity() {
     private var agentProbeCursor: Int = 0
     private var tourMode: TourMode = TourMode.FIRST_RUN
     private var pendingWhatsNew: Boolean = false
+    // Papan pengumuman v0.5.0: paksa tampil tiap aplikasi dibuka,
+    // tanpa penanda "sudah dilihat" — tutup hanya untuk sesi ini,
+    // tombol ✨ di header Chat membukanya lagi (AnnouncementBoard.kt).
+    private var announcementDialog: AlertDialog? = null
+    private var pendingAnnouncementAfterTour: Boolean = false
+    private var announcementRebuildDismiss: Boolean = false
 
     private enum class TourMode { FIRST_RUN, REPLAY, WHATS_NEW }
     private var rootFrame: FrameLayout? = null
@@ -1497,9 +1503,15 @@ class MainActivity : AppCompatActivity() {
             pendingRoomDmPeer = null
             openRoomFromNotification(slug, dmPeer)
         }
-        if (pendingWhatsNew && tourOnDone == null) {
-            pendingWhatsNew = false
-            mainHandler.postDelayed({ showWhatsNew() }, 1_200)
+        // Papan pengumuman v0.5.0 dipaksa tampil tiap launch.
+        // Tour pertama (pengguna baru) jalan dulu supaya papan
+        // dibaca dalam bahasa pilihan dan tidak menumpuk tour;
+        // tour "Yang baru" sekali-tampil menunggu di belakang
+        // papan (dipicu saat papan ditutup), bukan di bawahnya.
+        if (tourOnDone == null) {
+            mainHandler.postDelayed({ showAnnouncementBoard() }, 600)
+        } else {
+            pendingAnnouncementAfterTour = true
         }
     }
 
@@ -2537,6 +2549,16 @@ class MainActivity : AppCompatActivity() {
             }
         bellFrame.addView(bellBadge)
         header.addView(bellFrame)
+        // Tombol kecil papan pengumuman v0.5.0: papan dipaksa
+        // tampil tiap launch, tombol ini membukanya lagi sesudah
+        // ditutup (tutup hanya untuk sesi ini).
+        header.addView(navButton(
+            "✨",
+            s(
+                "Yang baru di v0.5.0 — buka papan pengumuman",
+                "What's new in v0.5.0 — open the announcement board"
+            )
+        ) { showAnnouncementBoard() })
         content.addView(header)
 
         // Chip rute selalu kelihatan di atas halaman chat.
@@ -17771,6 +17793,14 @@ class MainActivity : AppCompatActivity() {
     private fun rebuildUiPreservingWebViews() {
         // Tour yang sedang jalan (termasuk tour pertama) dilanjutkan
         // di langkah yang sama, bukan dibuang diam-diam.
+        val announcementWasShowing =
+            announcementDialog?.isShowing == true
+        if (announcementWasShowing) {
+            // Tutup tanpa memicu tour "Yang baru": papan dibuka
+            // lagi di bawah dengan bahasa/tema baru.
+            announcementRebuildDismiss = true
+            announcementDialog?.dismiss()
+        }
         val tourWasShowing = tourOverlay != null
         val tourStep = tourStepIndex
         val tourDoneCallback = tourOnDone
@@ -17800,6 +17830,9 @@ class MainActivity : AppCompatActivity() {
             tourStepIndices = tourIndicesWas
             showTourOverlay()
             showTourStep(tourStep)
+        }
+        if (announcementWasShowing && tourOverlay == null) {
+            showAnnouncementBoard()
         }
     }
 
@@ -17981,6 +18014,125 @@ class MainActivity : AppCompatActivity() {
         tourStepIndices = topic?.let { tourTopicStepIndices(it) }
         tourOnDone = {}
         showTourOverlay()
+    }
+
+    /**
+     * Papan pengumuman v0.5.0: dipaksa tampil tiap aplikasi
+     * dibuka, tanpa penanda "sudah dilihat" tersimpan. Menutup
+     * (tombol Tutup / Back / ketuk luar) hanya menyembunyikan
+     * untuk sesi ini; launch berikutnya tampil lagi, dan tombol
+     * kecil ✨ di header Chat membukanya lagi kapan saja. Isi
+     * mengikuti bahasa tampilan aplikasi (AnnouncementBoard.kt).
+     * Tour "Yang baru" sekali-tampil menunggu papan ditutup.
+     */
+    private fun showAnnouncementBoard() {
+        if (!mainUiStarted || isFinishing || isDestroyed) return
+        if (announcementDialog?.isShowing == true) return
+        if (tourOverlay != null) {
+            // Jangan menumpuk tour: papan menyusul sesudahnya.
+            pendingAnnouncementAfterTour = true
+            return
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(12))
+        }
+        container.addView(
+            label(
+                s(
+                    "Rilis besar sejak v0.4.0 — room makin matang, " +
+                        "Project makin rapi, dan persetujuan tidak " +
+                        "perlu dijaga terus. Semua yang baru ada " +
+                        "di bawah ini.",
+                    "A big release since v0.4.0 — rooms grew up, " +
+                        "Projects got organised, and approvals " +
+                        "need less babysitting. Everything new " +
+                        "is below."
+                ),
+                15f, color = inkSecondary
+            )
+        )
+        for (section in ANNOUNCEMENT_SECTIONS) {
+            container.addView(
+                label(
+                    s(section.titleId, section.titleEn),
+                    13f, bold = true, color = accent
+                ).apply {
+                    setPadding(0, dp(18), 0, dp(8))
+                }
+            )
+            for (item in section.items) {
+                val cardView = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = roundedBg(fillControl, 12)
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(7) }
+                }
+                cardView.addView(
+                    label(s(item.titleId, item.titleEn), 15f, bold = true)
+                )
+                cardView.addView(
+                    label(
+                        s(item.bodyId, item.bodyEn),
+                        14f, color = inkSecondary
+                    ).apply { setPadding(0, dp(3), 0, 0) }
+                )
+                container.addView(cardView)
+            }
+        }
+        container.addView(
+            label(
+                s(
+                    "Papan ini tampil tiap kamu membuka Muse Deck " +
+                        "v0.5.0. Menutupnya hanya menyembunyikan " +
+                        "untuk sekarang — buka lagi kapan saja " +
+                        "lewat tombol ✨ di atas tab Chat.",
+                    "This board shows every time you open Muse " +
+                        "Deck v0.5.0. Closing it only hides it " +
+                        "for now — reopen it any time with the " +
+                        "✨ button above the Chat tab."
+                ),
+                13f, color = inkSecondary
+            ).apply { setPadding(0, dp(14), 0, 0) }
+        )
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(
+                s(
+                    "Selamat datang di Muse Deck v0.5.0",
+                    "Welcome to Muse Deck v0.5.0"
+                )
+            )
+            .setView(ScrollView(this).apply { addView(container) })
+            .setPositiveButton(
+                s("Gabung grup WhatsApp ↗", "Join WhatsApp group ↗"),
+                null
+            )
+            .setNegativeButton(s("Tutup", "Close"), null)
+            .create()
+        dialog.setOnDismissListener {
+            announcementDialog = null
+            if (announcementRebuildDismiss) {
+                announcementRebuildDismiss = false
+                return@setOnDismissListener
+            }
+            if (pendingWhatsNew && tourOverlay == null) {
+                pendingWhatsNew = false
+                mainHandler.postDelayed({ showWhatsNew() }, 400)
+            }
+        }
+        announcementDialog = dialog
+        dialog.show()
+        // Gabung membuka browser sistem dan papan tetap terbuka
+        // di belakangnya (listener bawaan akan menutup dialog).
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.apply {
+            setTextColor(success)
+            setOnClickListener {
+                openExternal(Uri.parse(ANNOUNCEMENT_JOIN_URL))
+            }
+        }
     }
 
     /**
@@ -18723,6 +18875,10 @@ class MainActivity : AppCompatActivity() {
         done?.invoke()
         // Cek pembaruan yang ditunda selama tour pertama.
         maybeAutoUpdateCheck()
+        if (pendingAnnouncementAfterTour) {
+            pendingAnnouncementAfterTour = false
+            mainHandler.postDelayed({ showAnnouncementBoard() }, 400)
+        }
     }
 
     private inner class DeckWebViewClient(
@@ -23629,6 +23785,10 @@ class MainActivity : AppCompatActivity() {
     /** Crash proses sebelumnya: tawarkan laporan, lalu tandai dilihat. */
     private fun previousCrashDialog() {
         if (!AppLog.hasUnseenCrash() || isFinishing) return
+        if (announcementDialog?.isShowing == true) {
+            mainHandler.postDelayed({ previousCrashDialog() }, 1_000)
+            return
+        }
         choiceDialog(
             title = s(
                 "Aplikasi sebelumnya berhenti tidak normal",

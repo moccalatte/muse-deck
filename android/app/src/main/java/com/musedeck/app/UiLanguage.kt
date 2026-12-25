@@ -149,7 +149,7 @@ fun tourTopicStepIndices(topic: TourTopic): List<Int> = when (topic) {
  *  Naik ke 0.4.2: langkah mode tanpa VPN/proxy baru —
  *  pengguna lama (termasuk yang sudah melihat 0.4.1)
  *  melihatnya sekali lagi. */
-const val WHATS_NEW_VERSION = "0.4.2"
+const val WHATS_NEW_VERSION = "0.5.0"
 
 /**
  * Tour "Yang baru" sekali tampil untuk pengguna lama hasil

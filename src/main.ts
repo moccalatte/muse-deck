@@ -6,6 +6,7 @@ import {
   chimeChoiceFromStorage, copyTextToClipboard, initRoomchat, playChime,
 } from "./roomchat";
 import { shouldShowWhatsNew, WHATS_NEW_VERSION } from "./whatsnew";
+import { ANNOUNCEMENT_JOIN_URL, ANNOUNCEMENT_SECTIONS } from "./announcement";
 import {
   chatMatchesFilter,
   cleanTagInput,
@@ -745,6 +746,7 @@ function toastUndo(text: string, onUndo: () => Promise<void>) {
 function syncOverlayInert() {
   const overlayOpen =
     modalOpen ||
+    announcementOpen ||
     sheetAccountId !== null ||
     inboxOpen ||
     tourIndex >= 0 ||
@@ -760,6 +762,7 @@ function syncOverlayInert() {
 function overlayBlockingShortcuts(): boolean {
   return (
     modalOpen ||
+    announcementOpen ||
     sheetAccountId !== null ||
     inboxOpen ||
     tourIndex >= 0 ||
@@ -816,6 +819,15 @@ interface ModalOptions {
 
 let modalOpen = false;
 
+// Announcement board (v0.5.0, announcement.ts): forced on every
+// launch, no persisted seen flag — closing hides it only for this
+// session and the rail megaphone reopens it.
+let announcementOpen = false;
+let announcementRenderedLang: UiLanguage | null = null;
+let pendingAnnouncementAfterTour = false;
+let pendingWhatsNewTour = false;
+let announcementToastAfterClose = false;
+
 /**
  * Clamp the modal to the *measured* viewport in JS. CSS vh/dvh units
  * proved unreliable for this in the Windows webview (footer rendered
@@ -871,6 +883,7 @@ document.addEventListener("musedeck-findbar", () => syncNativeViewsHidden());
 function syncNativeViewsHidden() {
   const hidden =
     modalOpen ||
+    announcementOpen ||
     sheetAccountId !== null ||
     inboxOpen ||
     tourIndex >= 0 ||
@@ -1397,6 +1410,12 @@ function render(snap: Snapshot, force = false) {
     // is skipped then, and stale static labels survived).
     staticI18nApplied = true;
     applyStaticI18n();
+  }
+  // Board copy follows the app language even if it changes while
+  // the board is open; re-render only on an actual language flip
+  // so snapshot renders never reset the board's scroll position.
+  if (announcementOpen && announcementRenderedLang !== lang) {
+    renderAnnouncementContent();
   }
   const langSelect = $<HTMLSelectElement>("set-ui-language");
   if (force || document.activeElement !== langSelect) langSelect.value = lang;
@@ -6250,6 +6269,13 @@ async function endTour() {
     // Tour state is best-effort; never trap the user in the tour.
   }
   tourMode = "regular";
+  // First launch: language picker -> tour -> announcement board,
+  // so the board is read in the chosen language and never stacks
+  // over the tour. Later launches show it straight away (main()).
+  if (pendingAnnouncementAfterTour) {
+    pendingAnnouncementAfterTour = false;
+    scheduleAnnouncementBoard();
+  }
 }
 
 function tourKeys(event: KeyboardEvent) {
@@ -6282,7 +6308,7 @@ function startTour(
   mode: "regular" | "whatsnew" = "regular",
   range?: { start: number; end: number },
 ) {
-  if (modalOpen || tourIndex >= 0) return;
+  if (modalOpen || announcementOpen || tourIndex >= 0) return;
   if (!$("language-picker").classList.contains("hidden")) return;
   if (!$("lock-screen").classList.contains("hidden")) return;
   // Tour targets live in the sidebar or a full page: open the
@@ -6324,6 +6350,171 @@ function startTourTopic(topic: NonNullable<TourStep["topic"]>) {
   startTour("regular", {
     start: Math.min(...indices),
     end: Math.max(...indices) + 1,
+  });
+}
+
+// ------------------------------------------------- announcement board
+// v0.5.0 board (announcement.ts): forced on every launch. There is
+// no persisted "seen" marker anywhere — hideAnnouncementBoard only
+// hides it until the next launch, and the rail megaphone reopens it.
+
+function renderAnnouncementContent() {
+  const body = $("announcement-body");
+  body.innerHTML = "";
+  for (const section of ANNOUNCEMENT_SECTIONS) {
+    const wrap = document.createElement("section");
+    wrap.className = "announcement-section";
+    const heading = document.createElement("h3");
+    heading.textContent = t(section.titleKey);
+    wrap.append(heading);
+    for (const entry of section.items) {
+      const card = document.createElement("div");
+      card.className = "announcement-item";
+      const title = document.createElement("h4");
+      title.textContent = t(entry.titleKey);
+      const text = document.createElement("p");
+      text.textContent = t(entry.bodyKey);
+      card.append(title, text);
+      wrap.append(card);
+    }
+    body.append(wrap);
+  }
+  announcementRenderedLang = uiLanguage();
+}
+
+/** Same measured-viewport clamp as fitModal(): CSS vh/dvh alone
+ *  clipped dialog footers in the Windows webview. */
+function fitAnnouncement() {
+  const card = $("announcement-card");
+  card.style.maxHeight = `${Math.max(160, window.innerHeight - 32)}px`;
+  card.style.maxWidth = `${Math.max(260, window.innerWidth - 32)}px`;
+}
+
+function announcementKeys(event: KeyboardEvent) {
+  if (!announcementOpen) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    hideAnnouncementBoard();
+  }
+  if (event.key === "Tab") {
+    // Keep Tab inside the board: the app behind is inert, so an
+    // untrapped Tab walks into browser chrome and gets lost.
+    const focusables = [
+      $("announcement-body"),
+      $("announcement-join"),
+      $("announcement-close"),
+      $("announcement-close-x"),
+    ];
+    const current = focusables.indexOf(document.activeElement as HTMLElement);
+    const next = event.shiftKey
+      ? focusables[(current <= 0 ? focusables.length : current) - 1]
+      : focusables[(current + 1) % focusables.length];
+    event.preventDefault();
+    next.focus();
+  }
+}
+
+/** Show the board unless another overlay owns the screen right
+ *  now (lock, language picker, modal, tour). Returns whether it
+ *  showed, so the launch scheduler can wait instead of stacking. */
+function showAnnouncementBoard(): boolean {
+  if (announcementOpen) return true;
+  if (
+    modalOpen ||
+    sheetAccountId !== null ||
+    inboxOpen ||
+    tourIndex >= 0 ||
+    !$("language-picker").classList.contains("hidden") ||
+    !$("lock-screen").classList.contains("hidden") ||
+    !$("room-modal-backdrop").classList.contains("hidden") ||
+    !$("find-bar").classList.contains("hidden")
+  ) {
+    return false;
+  }
+  if (announcementRenderedLang !== uiLanguage()) {
+    renderAnnouncementContent();
+  }
+  announcementOpen = true;
+  $("announcement").classList.remove("hidden");
+  $("announcement-body").scrollTop = 0;
+  fitAnnouncement();
+  window.addEventListener("resize", fitAnnouncement);
+  document.addEventListener("keydown", announcementKeys);
+  syncOverlayInert();
+  syncNativeViewsHidden();
+  $("announcement-close").focus();
+  return true;
+}
+
+/** Force the board on this launch: poll until the lock screen /
+ *  modal / tour clears instead of ever stacking over them. */
+function scheduleAnnouncementBoard() {
+  const tryShow = () => {
+    if (!showAnnouncementBoard()) window.setTimeout(tryShow, 700);
+  };
+  window.setTimeout(tryShow, 500);
+}
+
+function hideAnnouncementBoard() {
+  if (!announcementOpen) return;
+  announcementOpen = false;
+  $("announcement").classList.add("hidden");
+  window.removeEventListener("resize", fitAnnouncement);
+  document.removeEventListener("keydown", announcementKeys);
+  syncOverlayInert();
+  syncNativeViewsHidden();
+  // Hand focus to the small reopen button, so keyboard users land
+  // exactly where the board can be brought back.
+  $("announcement-open").focus();
+  // A mic/camera prompt queued behind the board gets its turn.
+  flushPendingMedia();
+  if (pendingWhatsNewTour) {
+    // The once-only What's-new tour waits behind the board, never
+    // stacked under it.
+    pendingWhatsNewTour = false;
+    window.setTimeout(tryShowWhatsNewTour, 400);
+  } else if (announcementToastAfterClose) {
+    announcementToastAfterClose = false;
+    window.setTimeout(() => toast(t("tourOfferToast")), 400);
+  }
+}
+
+/** Once-only What's-new tour, waiting out lock/modal/board. */
+function tryShowWhatsNewTour() {
+  if (tourIndex >= 0) return;
+  if (
+    announcementOpen ||
+    modalOpen ||
+    !$("lock-screen").classList.contains("hidden")
+  ) {
+    window.setTimeout(tryShowWhatsNewTour, 1000);
+    return;
+  }
+  startTour("whatsnew");
+}
+
+function wireAnnouncement() {
+  $("announcement-open").addEventListener("click", () => {
+    if (!showAnnouncementBoard()) scheduleAnnouncementBoard();
+  });
+  $("announcement-close").addEventListener("click", hideAnnouncementBoard);
+  $("announcement-close-x").addEventListener("click", hideAnnouncementBoard);
+  $("announcement").addEventListener("click", (event) => {
+    if (event.target === $("announcement")) hideAnnouncementBoard();
+  });
+  $("announcement-join").addEventListener("click", async () => {
+    const button = $<HTMLButtonElement>("announcement-join");
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      // System browser, never an account webview (open_external
+      // only accepts https). The board stays open behind it.
+      await invoke("open_external", { url: ANNOUNCEMENT_JOIN_URL });
+    } catch (error) {
+      fail(error);
+    } finally {
+      button.disabled = false;
+    }
   });
 }
 
@@ -6413,6 +6604,7 @@ async function main() {
   );
   setPanel("accounts");
   wireOnboarding();
+  wireAnnouncement();
   await listen<Snapshot>("state-changed", (event) => render(event.payload));
   // Backend toast events are English, sometimes with a path or
   // raw detail attached: same plain gate as snap.message, so
@@ -6445,13 +6637,21 @@ async function main() {
   render(initial);
   if (initial.needsOnboarding) {
     // First run ever: language first (big, clear), then the tour in
-    // that language. Existing users updating never see this.
+    // that language, then the announcement board (endTour). The
+    // board is forced on this launch too, just never stacked.
+    pendingAnnouncementAfterTour = true;
     $("language-picker").classList.remove("hidden");
     syncNativeViewsHidden();
     syncOverlayInert();
     (uiLanguage() === "id" ? $("pick-id") : $("pick-en")).focus();
-  } else if (
-    shouldShowWhatsNew({
+  } else {
+    // Announcement board: forced on EVERY launch of v0.5.0, with
+    // no seen marker — closing it only hides it until next launch
+    // and the rail megaphone reopens it. The once-only What's-new
+    // tour (existing users updating) waits behind the board; the
+    // polite tour pointer for pre-language users fires after the
+    // board closes instead of expiring unseen behind it.
+    pendingWhatsNewTour = shouldShowWhatsNew({
       needsOnboarding: initial.needsOnboarding,
       seenVersion:
         initial.whatsNewSeenVersion ??
@@ -6462,24 +6662,10 @@ async function main() {
             return null;
           }
         })(),
-    })
-  ) {
-    // Existing user updating to a release with new features: the
-    // What's-new tour, once. Wait out the lock screen / any modal
-    // instead of stacking overlays; Skip marks it seen forever.
-    const tryShow = () => {
-      if (tourIndex >= 0) return;
-      if (!$("lock-screen").classList.contains("hidden") || modalOpen) {
-        window.setTimeout(tryShow, 1000);
-        return;
-      }
-      startTour("whatsnew");
-    };
-    window.setTimeout(tryShow, 800);
-  } else if (!initial.uiLanguage && !initial.tourDone) {
-    // Existing user, first launch with these features: one polite
-    // pointer, no forced picker or tour.
-    window.setTimeout(() => toast(t("tourOfferToast")), 1200);
+    });
+    announcementToastAfterClose =
+      !pendingWhatsNewTour && !initial.uiLanguage && !initial.tourDone;
+    scheduleAnnouncementBoard();
   }
 }
 
