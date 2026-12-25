@@ -1359,6 +1359,7 @@ html[data-theme="dark"] .room-msg-name { color: hsl(var(--agent-hue, 210) 75% 72
 .room-head-menu { position: relative; flex: none; }
 .room-head-menu summary { list-style: none; cursor: pointer; min-height: 27px; padding: 3px 10px; }
 .room-head-menu summary::-webkit-details-marker { display: none; }
-.room-head-menu .room-export-bar { position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; flex-direction: column; align-items: stretch; background: var(--surface); border: 1px solid var(--hairline); border-radius: 10px; padding: 6px; box-shadow: var(--shadow-float); }
+.room-head-menu .room-export-bar { position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; flex-direction: column; align-items: stretch; flex-wrap: nowrap; width: max-content; min-width: 220px; max-width: min(300px, calc(100vw - 24px)); margin: 0; background: var(--surface); border: 1px solid var(--hairline); border-radius: 10px; padding: 6px; box-shadow: var(--shadow-float); }
+.room-head-menu .room-export-bar .mini-btn { text-align: left; white-space: normal; overflow-wrap: anywhere; justify-content: flex-start; }
 .room-preset-row{display:flex;flex-wrap:wrap;gap:5px;align-items:center;padding-top:6px}
 .room-status-strip { display: none; }

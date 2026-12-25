@@ -6077,6 +6077,19 @@ export function initRoomchat(
         menu.removeAttribute("open");
       }
     });
+    // Adversarial: an open dropdown must not linger over the
+    // bubbles — outside click and Escape both close it.
+    document.addEventListener("click", (ev) => {
+      if (menu.open && !menu.contains(ev.target as Node)) {
+        menu.removeAttribute("open");
+      }
+    });
+    menu.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && menu.open) {
+        menu.removeAttribute("open");
+        menuBtn.focus();
+      }
+    });
     chatCard.querySelector(".room-chat-head")?.appendChild(menu);
     chatCard.insertBefore(importPreview, $("room-messages"));
     chatCard.appendChild(importInput);
