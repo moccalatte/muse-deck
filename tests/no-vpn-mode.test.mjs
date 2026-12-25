@@ -161,7 +161,7 @@ ok("set_no_vpn_mode wired end to end with restore availability");
 // does not wait on a synchronous public-IP probe; the IP refresh
 // happens in the background, generation/lock/phase checked. A
 // superseded tunnel attempt can never install its engine behind it.
-assert.match(lib, /if pref\.is_direct\(\) \{[\s\S]*?spawn_blocking\(move \|\| \{\s*apply_route\(&app, pref, generation\);/);
+assert.match(lib, /if pref\.is_direct\(\) \{[\s\S]*?spawn_blocking\(move \|\| \{\s*apply_route\(&app, (?:pref|applied), generation\);/);
 const directBranch = lib.slice(
   lib.indexOf("RoutePref::Direct => {"),
   lib.indexOf("RoutePref::Vpn => {"),
@@ -177,7 +177,7 @@ ok("Direct unblocks immediately; stale tunnels cannot install");
 // stale Direct can neither unblock after toggle-off nor make a
 // restart restore the superseded route. Behavioural proof is in
 // cargo tests (route::tests::gate_*).
-assert.match(lib, /route_gate\.request\(\|\| \{/);
+assert.match(lib, /route_gate\s*\.request_decided\(/);
 assert.match(lib, /store\.state\.apply_route_preference\(pref\.clone\(\)\);[\s\S]*?store\.save_state\(\);/);
 const applyRoute = lib.slice(
   lib.indexOf("fn apply_route("),

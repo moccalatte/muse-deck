@@ -144,7 +144,7 @@ pub fn restorable_previous_route<'a>(
 /// restart restores the older desire. The gate makes both pairs
 /// atomic under one lock:
 ///
-/// - `request` bumps the generation and runs the caller's
+/// - `request_decided` bumps the generation and runs the caller's
 ///   persist + fail-closed block before any other request or
 ///   apply section can interleave, so the persisted route is
 ///   always the newest request's.
@@ -174,20 +174,6 @@ impl RouteGate {
         self.current() == generation
     }
 
-    /// Register a new route request: bump the generation and run
-    /// `register` (persist the preference, block the forwarder,
-    /// set the connecting phase) atomically against other
-    /// requests and apply flips. Returns the new generation.
-    pub fn request(&self, register: impl FnOnce()) -> u64 {
-        let _guard = self.lock.lock().unwrap();
-        let generation = self
-            .generation
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-            + 1;
-        register();
-        generation
-    }
-
     /// Run `flip` only if `generation` is still the newest
     /// request, atomically against `request`: either the flip
     /// completes before the newer request registers (and that
@@ -199,6 +185,55 @@ impl RouteGate {
             return None;
         }
         Some(flip())
+    }
+
+    /// Decide the next route and register it as one gated
+    /// section. Toggle-style callers must not read the current
+    /// route, drop the lock, and then request the opposite: two
+    /// rapid toggles both read "VPN" and both request Direct, so
+    /// the second press (meant to turn the VPN back on) leaves
+    /// the real IP exposed. `decide` runs under the gate and
+    /// sees the newest persisted route; returning `None` makes
+    /// no request at all (idempotent no-op, nothing to restore).
+    /// `register` then runs with the decided value, still under
+    /// the gate (persist + fail-closed block).
+    pub fn request_decided<T>(
+        &self,
+        decide: impl FnOnce() -> Option<T>,
+        register: impl FnOnce(&T),
+    ) -> Option<(u64, T)> {
+        let _guard = self.lock.lock().unwrap();
+        let decided = decide()?;
+        let generation = self
+            .generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        register(&decided);
+        Some((generation, decided))
+    }
+
+    /// Like `request_decided`, but only while `expected` is
+    /// still the newest generation. Auto-reconnect uses this:
+    /// checking the generation, sleeping/checking the preference,
+    /// and only then requesting let a user toggle landing in
+    /// between be overridden by the stale reconnect.
+    pub fn request_decided_if_current<T>(
+        &self,
+        expected: u64,
+        decide: impl FnOnce() -> Option<T>,
+        register: impl FnOnce(&T),
+    ) -> Option<(u64, T)> {
+        let _guard = self.lock.lock().unwrap();
+        if !self.is_current(expected) {
+            return None;
+        }
+        let decided = decide()?;
+        let generation = self
+            .generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        register(&decided);
+        Some((generation, decided))
     }
 }
 
@@ -402,14 +437,16 @@ fn normalize_ip(ip: std::net::IpAddr) -> std::net::IpAddr {
     }
 }
 
-/// Decide whether a probed IP proves the route changed.
-/// `direct_ip` may be unknown (probe failed); then a successful route
-/// probe alone is accepted, because the tunnel health check already
-/// proved traffic flows through the tunnel.
+/// Decide whether a probed IP proves the route changed. An
+/// unknown direct baseline proves nothing: a manual proxy (no
+/// tunnel health signal at all) or a same-NAT exit would be
+/// declared "verified" while account traffic exits on the real
+/// IP. Callers must obtain a baseline first and fail closed
+/// when they cannot (see `ensure_direct_baseline`).
 pub fn ip_proves_route_change(direct_ip: Option<&str>, route_ip: &str) -> bool {
     match direct_ip {
         Some(direct) => !same_ip(direct, route_ip),
-        None => true,
+        None => false,
     }
 }
 
@@ -509,7 +546,10 @@ mod tests {
     fn ip_change_proof() {
         assert!(ip_proves_route_change(Some("1.2.3.4"), "5.6.7.8"));
         assert!(!ip_proves_route_change(Some("1.2.3.4"), "1.2.3.4"));
-        assert!(ip_proves_route_change(None, "5.6.7.8"));
+        assert!(
+            !ip_proves_route_change(None, "5.6.7.8"),
+            "unknown baseline proves nothing"
+        );
         // Same address, different textual form: NOT a change. A
         // string comparison here would verify a leaking route.
         assert!(!ip_proves_route_change(
@@ -630,8 +670,8 @@ mod tests {
     #[test]
     fn gate_stale_flip_never_runs_after_newer_request() {
         let gate = RouteGate::new();
-        let direct = gate.request(|| {});
-        let _vpn = gate.request(|| {});
+        let direct = gate.request_decided(|| Some(()), |_| {}).unwrap().0;
+        let _vpn = gate.request_decided(|| Some(()), |_| {}).unwrap().0;
         let flipped = std::sync::atomic::AtomicBool::new(false);
         let ran = gate.run_if_current(direct, || {
             flipped.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -647,7 +687,7 @@ mod tests {
     fn gate_flip_and_request_are_mutually_exclusive() {
         use std::sync::{Arc, Barrier, Mutex};
         let gate = Arc::new(RouteGate::new());
-        let direct = gate.request(|| {});
+        let direct = gate.request_decided(|| Some(()), |_| {}).unwrap().0;
         let order = Arc::new(Mutex::new(Vec::new()));
         let flip_started = Arc::new(Barrier::new(2));
         let release_flip = Arc::new(Barrier::new(2));
@@ -672,7 +712,11 @@ mod tests {
         let requester = {
             let gate = gate.clone();
             let order = order.clone();
-            std::thread::spawn(move || gate.request(|| order.lock().unwrap().push("request")))
+            std::thread::spawn(move || {
+                gate.request_decided(|| Some(()), |_| order.lock().unwrap().push("request"))
+                    .unwrap()
+                    .0
+            })
         };
         // Give the requester every chance to interleave; it must
         // still be blocked behind the flip.
@@ -700,7 +744,12 @@ mod tests {
                     // under the gate, so it observes its own
                     // generation; persists must land in that
                     // order, newest last.
-                    gate.request(|| persisted.lock().unwrap().push(gate.current()))
+                    gate.request_decided(
+                        || Some(()),
+                        |_| persisted.lock().unwrap().push(gate.current()),
+                    )
+                    .unwrap()
+                    .0
                 })
             })
             .collect();
@@ -712,5 +761,67 @@ mod tests {
             (1..=8).collect::<Vec<_>>(),
             "persist order must match generation order (restart restores newest)"
         );
+    }
+    #[test]
+    fn gate_decided_toggles_alternate_under_race() {
+        // Two rapid VPN toggles: each decision must see the route
+        // the previous request persisted, so they alternate
+        // instead of both requesting Direct.
+        use std::sync::{Arc, Mutex};
+        let gate = Arc::new(RouteGate::new());
+        let route_is_vpn = Arc::new(Mutex::new(true));
+        let threads: Vec<_> = (0..2)
+            .map(|_| {
+                let gate = gate.clone();
+                let route_is_vpn = route_is_vpn.clone();
+                std::thread::spawn(move || {
+                    gate.request_decided(
+                        || Some(!*route_is_vpn.lock().unwrap()),
+                        |next| *route_is_vpn.lock().unwrap() = *next,
+                    )
+                    .map(|(_, next)| next)
+                })
+            })
+            .collect();
+        let mut decided: Vec<bool> = threads
+            .into_iter()
+            .map(|t| t.join().unwrap().unwrap())
+            .collect();
+        decided.sort_unstable();
+        assert_eq!(decided, [false, true], "toggles must alternate");
+        assert!(
+            *route_is_vpn.lock().unwrap(),
+            "back to VPN after two presses"
+        );
+    }
+
+    #[test]
+    fn gate_decided_none_and_stale_if_current_make_no_request() {
+        let gate = RouteGate::new();
+        let first = gate.request_decided(|| Some(()), |_| {}).unwrap().0;
+        // Idempotent no-op: no bump, no register.
+        let registered = std::sync::atomic::AtomicBool::new(false);
+        let none = gate.request_decided(
+            || None::<()>,
+            |_| registered.store(true, std::sync::atomic::Ordering::SeqCst),
+        );
+        assert!(none.is_none());
+        assert!(!registered.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(gate.current(), first);
+        // A newer request supersedes a pending reconnect: the
+        // stale if-current request must not bump or register.
+        let _newer = gate.request_decided(|| Some(()), |_| {}).unwrap().0;
+        let stale = gate.request_decided_if_current(
+            first,
+            || Some(()),
+            |_| registered.store(true, std::sync::atomic::Ordering::SeqCst),
+        );
+        assert!(stale.is_none());
+        assert!(!registered.load(std::sync::atomic::Ordering::SeqCst));
+        // The current generation may still request.
+        let current = gate.current();
+        assert!(gate
+            .request_decided_if_current(current, || Some(()), |_| {})
+            .is_some());
     }
 }

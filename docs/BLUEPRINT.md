@@ -68,6 +68,20 @@ options state cannot occur. Chromium implicitly bypasses the proxy for
 Off Windows the shell stays proxy-free: account data stores are
 separate (no shared-environment conflict) and WebKitGTK would
 otherwise route the local shell page itself through the forwarder.
+The Windows additional-browser-args proxy drop cannot recur there:
+those args are only set on Windows, and `proxy_url()` alone is
+applied by WKWebView (`proxyConfigurations` on the account's data
+store, macOS 14+ + `macos-proxy`) and by WebKitGTK
+(`NetworkProxySettings` Custom on the account's data manager,
+domains forwarded unresolved, no direct fallback when the
+forwarder refuses). Every webview creation validates the
+forwarder URL and fails closed instead of silently creating a
+direct webview. Two engine paths bypass those proxies and are
+handled in the isolation init script: WebTransport (direct QUIC)
+is blocked and `dns-prefetch` hints (system-resolver lookups) are
+stripped. WebKitGTK also proxies loopback, so the forwarder dials
+exactly the leak-test server's loopback port locally in
+non-Blocked modes; Blocked refuses it like everything else.
 
 ## Route change sequence (fail-closed)
 

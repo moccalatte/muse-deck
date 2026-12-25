@@ -403,10 +403,9 @@ mod tests {
             .into_string()
             .unwrap();
         assert!(body.contains("Leak test"));
-        // The page must measure through the backend endpoint, never
-        // fetch an IP echo service itself (false LEAK, v0.3.2).
+        // Backend endpoint plus in-webview echo probe (issue #3).
         assert!(body.contains("/exit-ip"));
-        assert!(!body.contains("api.ipify.org?format=json"));
+        assert!(body.contains("api.ipify.org?format=json"));
     }
 
     #[test]

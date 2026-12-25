@@ -75,6 +75,8 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.ProfileStore
 import androidx.webkit.ScriptHandler
+import androidx.webkit.ServiceWorkerClientCompat
+import androidx.webkit.ServiceWorkerControllerCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
@@ -350,6 +352,17 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var intentionalStopAtMs = 0L
     private var lastDirectIp: String? = null
+
+    // Direct IPv6 baseline captured beside lastDirectIp before
+    // the tunnel comes up, so the in-WebView leak probe can tell
+    // a tunnel IPv6 from the real one. known=false until a
+    // baseline probe has actually run (a null address with
+    // known=true means the direct connection has no IPv6 exit).
+    @Volatile
+    private var lastDirectIpv6: String? = null
+
+    @Volatile
+    private var directIpv6BaselineKnown = false
     private var vpnWasFailed = false
     private var pendingConnectProfile: VpnProfile? = null
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
@@ -1242,6 +1255,7 @@ class MainActivity : AppCompatActivity() {
             EventNotifications.EXTRA_OPEN_DM_PEER
         )
         store = Store(this)
+        installServiceWorkerGate()
         tunnelManager = TunnelManager(this)
         hubSort = parseHubSort(store.hubSortRaw)
         activityLog = store.activityLog()
@@ -17318,6 +17332,10 @@ class MainActivity : AppCompatActivity() {
             displayZoomControls = false
         }
         applyDarkening(web)
+        // Timers are process-global (see renderState): a WebView
+        // created after the last one was destroyed while blocked
+        // must not inherit the freeze once the route is proven.
+        if (!vpnState.blocked) web.resumeTimers()
         web.webViewClient = DeckWebViewClient(accountId, isPopup)
         web.webChromeClient = DeckWebChromeClient(accountId, isPopup)
         web.setDownloadListener(DeckDownloadListener(accountId))
@@ -17700,13 +17718,29 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton(s("Tutup", "Close"), null)
             .show()
         val statusLabel = statusText.text.toString()
-        vpnIo.execute {
-            val ip = IpProbe.fetchPublicIp()
+        // Two probes, joined before any verdict is shown: the
+        // native one (HttpURLConnection) and one inside a
+        // throwaway WebView, because Chromium's DNS/IPv6/page
+        // signals can disagree with the native stack. While
+        // blocked the WebView probe is skipped on purpose: page
+        // timers are frozen then, and a probe that cannot run
+        // must not be dressed up as a result.
+        val lock = Any()
+        var nativeIp: String? = null
+        var nativeDone = false
+        var webProbe: WebViewLeakProbe? = null
+        var webProbeDone = state.blocked
+        fun finishIfReady() {
+            val (ip, probe) = synchronized(lock) {
+                if (!nativeDone || !webProbeDone) return
+                nativeIp to webProbe
+            }
+            val stateChanged = vpnState.status != state.status ||
+                vpnState.generation != state.generation
             val verdict = when {
                 // Keadaan berubah selagi probe antre/berjalan: hasil
                 // campuran dua keadaan tidak boleh jadi vonis.
-                vpnState.status != state.status ||
-                    vpnState.generation != state.generation ->
+                stateChanged ->
                     s("Keadaan VPN berubah selagi memeriksa. Jalankan tes lagi.",
                         "The VPN state changed while checking. Run the test again.")
                 state.status == VpnStatus.CONNECTED && ip != null &&
@@ -17729,28 +17763,82 @@ class MainActivity : AppCompatActivity() {
                 else -> s("VPN mati: website melihat IP asli HP.",
                         "VPN off: websites see the phone's real IP.")
             }
+            val webVerdict = if (stateChanged || state.blocked) {
+                null
+            } else {
+                when (webViewProbeVerdict(
+                    state.status, probe, lastDirectIp,
+                    lastDirectIpv6, directIpv6BaselineKnown
+                )) {
+                    WebViewProbeVerdict.LEAK -> s(
+                        "⚠ Di dalam WebView IP asli masih terlihat padahal VPN terhubung!",
+                        "⚠ Inside the WebView the real IP is still visible even though the VPN is connected!"
+                    )
+                    WebViewProbeVerdict.CONTAINED -> s(
+                        "✓ Di dalam WebView juga terbukti: IPv4 berganti dan IPv6 tidak bocor.",
+                        "✓ Proven inside the WebView too: IPv4 changed and IPv6 does not leak."
+                    )
+                    WebViewProbeVerdict.UNPROVEN -> s(
+                        "IP di dalam WebView terlihat, tapi belum membuktikan tidak bocor (baseline/IPv6 belum jelas).",
+                        "The IP inside the WebView is visible, but does not yet prove no leak (baseline/IPv6 unclear)."
+                    )
+                    WebViewProbeVerdict.NO_PROBE -> s(
+                        "Probe di dalam WebView tidak menghasilkan data, jadi jalur halaman belum terukur.",
+                        "The in-WebView probe returned no data, so the page route is unmeasured."
+                    )
+                    WebViewProbeVerdict.DIRECT -> null
+                }
+            }
+            val notDetected = s("tidak terdeteksi", "not detected")
             val text = buildString {
                 appendLine(s("Status: $statusLabel", "Status: $statusLabel"))
                 appendLine(
                     s(
-                        "IP publik yang terlihat: ${ip ?: "tidak terdeteksi"}",
-                        "Visible public IP: ${ip ?: "not detected"}"
+                        "IP publik yang terlihat: ${ip ?: notDetected}",
+                        "Visible public IP: ${ip ?: notDetected}"
+                    )
+                )
+                appendLine(
+                    if (state.blocked) {
+                        s(
+                            "IP di dalam WebView: tidak diukur selagi diblokir (fail-closed)",
+                            "IP inside the WebView: not measured while blocked (fail-closed)"
+                        )
+                    } else {
+                        s(
+                            "IP di dalam WebView: IPv4 ${probe?.ipv4 ?: notDetected}, " +
+                                "IPv6 ${probe?.ipv6 ?: notDetected}",
+                            "IP inside the WebView: IPv4 ${probe?.ipv4 ?: notDetected}, " +
+                                "IPv6 ${probe?.ipv6 ?: notDetected}"
+                        )
+                    }
+                )
+                appendLine(
+                    s(
+                        "Timezone halaman: ${probe?.timeZone ?: eff.timeZone ?: "sistem HP"}",
+                        "Page timezone: ${probe?.timeZone ?: eff.timeZone ?: "phone system"}"
                     )
                 )
                 appendLine(
                     s(
-                        "Timezone halaman: ${eff.timeZone ?: "sistem HP"}",
-                        "Page timezone: ${eff.timeZone ?: "phone system"}"
-                    )
-                )
-                appendLine(
-                    s(
-                        "Bahasa halaman: ${eff.language ?: "sistem HP"}",
-                        "Page language: ${eff.language ?: "phone system"}"
+                        "Bahasa halaman: ${probe?.language ?: eff.language ?: "sistem HP"}",
+                        "Page language: ${probe?.language ?: eff.language ?: "phone system"}"
                     )
                 )
                 appendLine(s("Lokasi GPS: diblokir", "GPS location: blocked"))
-                appendLine(s("WebRTC: diblokir", "WebRTC: blocked"))
+                appendLine(
+                    when (probe?.rtcBlocked) {
+                        true -> s(
+                            "WebRTC: diblokir (terukur di WebView)",
+                            "WebRTC: blocked (measured in the WebView)"
+                        )
+                        false -> s(
+                            "⚠ WebRTC: tidak diblokir di WebView!",
+                            "⚠ WebRTC: not blocked in the WebView!"
+                        )
+                        null -> s("WebRTC: diblokir", "WebRTC: blocked")
+                    }
+                )
                 appendLine(
                     s(
                         "Mikrofon/kamera: tanya dulu, hanya muse.ai",
@@ -17759,9 +17847,98 @@ class MainActivity : AppCompatActivity() {
                 )
                 appendLine()
                 append(verdict)
+                if (webVerdict != null) {
+                    appendLine()
+                    append(webVerdict)
+                }
             }
             runOnUiThread { if (dialog.isShowing) dialog.setMessage(text) }
         }
+        vpnIo.execute {
+            val ip = IpProbe.fetchPublicIp()
+            synchronized(lock) {
+                nativeIp = ip
+                nativeDone = true
+            }
+            finishIfReady()
+        }
+        if (!state.blocked) {
+            runWebViewLeakProbe { probe ->
+                synchronized(lock) {
+                    webProbe = probe
+                    webProbeDone = true
+                }
+                finishIfReady()
+            }
+        }
+    }
+
+    /** Bridge for the leak-probe page; reports once, then dies. */
+    private inner class LeakProbeBridge(
+        private val onReport: (String) -> Unit
+    ) {
+        @JavascriptInterface
+        fun report(raw: String) {
+            onReport(raw)
+        }
+    }
+
+    /**
+     * One measured probe inside a throwaway WebView: same
+     * isolation script and same fail-closed intercept as the
+     * account pages, no account profile or cookies, destroyed
+     * on report or timeout. UI thread only.
+     */
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun runWebViewLeakProbe(
+        onResult: (WebViewLeakProbe?) -> Unit
+    ) {
+        val probe = WebView(this)
+        var finished = false
+        fun finish(result: WebViewLeakProbe?) {
+            if (finished) return
+            finished = true
+            isolationHandlers.remove(probe)?.remove()
+            appliedIsolationScript.remove(probe)
+            try {
+                probe.stopLoading()
+                probe.removeJavascriptInterface("MuseDeckLeakProbe")
+                probe.destroy()
+            } catch (e: Exception) {
+                // Already gone; the result still counts.
+            }
+            onResult(result)
+        }
+        probe.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = false
+            cacheMode = WebSettings.LOAD_NO_CACHE
+            blockNetworkImage = true
+        }
+        probe.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                if (!routeTrafficBlocked()) return null
+                return WebResourceResponse(
+                    "text/plain", "utf-8",
+                    ByteArrayInputStream(ByteArray(0))
+                )
+            }
+        }
+        probe.addJavascriptInterface(
+            LeakProbeBridge { raw ->
+                runOnUiThread { finish(parseLeakProbeReport(raw)) }
+            },
+            "MuseDeckLeakProbe"
+        )
+        applyIsolation(probe)
+        mainHandler.postDelayed({ finish(null) }, 12_000L)
+        probe.loadDataWithBaseURL(
+            "https://musedeck.invalid/", leakProbePageHtml(),
+            "text/html", "utf-8", null
+        )
     }
 
     // ---------------- Bahasa UI + onboarding ----------------
@@ -18945,10 +19122,14 @@ class MainActivity : AppCompatActivity() {
             view: WebView?,
             request: WebResourceRequest?
         ): WebResourceResponse? {
-            // Fail-closed lapis kedua: selama VPN menyambung/gagal, tidak ada
-            // satu pun muatan (halaman, fetch, websocket upgrade HTTP) yang
-            // boleh keluar dengan IP asli.
-            if (vpnState.blocked) {
+            // Fail-closed second layer: while the VPN is desired
+            // but not proven connected, no resource load (page,
+            // subresource, fetch/XHR) may leave over the real IP.
+            // This callback never sees WebSocket handshakes or
+            // service-worker fetches; those are covered by
+            // freezing page timers while blocked (renderState)
+            // and by the service-worker gate respectively.
+            if (routeTrafficBlocked()) {
                 return WebResourceResponse(
                     "text/plain", "utf-8", ByteArrayInputStream(ByteArray(0))
                 )
@@ -21679,6 +21860,50 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------- Alur VPN (fail-closed) ----------------
 
+    /**
+     * The one traffic gate every WebView network path consults:
+     * account pages, the auth popup, service workers, and the
+     * leak probe. See [trafficBlocked] for why the persisted
+     * desire counts beside the in-memory status.
+     */
+    private fun routeTrafficBlocked(): Boolean =
+        trafficBlocked(vpnState.status, store.vpnDesiredOn)
+
+    /**
+     * Service-worker fetches do not go through
+     * WebViewClient.shouldInterceptRequest — they have their
+     * own client, and without one a registered worker (muse.ai
+     * ships one) could keep fetching over the real IP while the
+     * account pages sit blocked behind the overlay, e.g. during
+     * the direct-baseline probe after the old tunnel stops.
+     * Install the same gate there, once, before any WebView is
+     * created. The controller is process-global, matching the
+     * global route.
+     */
+    private fun installServiceWorkerGate() {
+        if (!WebViewFeature.isFeatureSupported(
+                WebViewFeature.SERVICE_WORKER_BASIC_USAGE
+            ) ||
+            !WebViewFeature.isFeatureSupported(
+                WebViewFeature.SERVICE_WORKER_SHOULD_INTERCEPT_REQUEST
+            )
+        ) {
+            return
+        }
+        ServiceWorkerControllerCompat.getInstance()
+            .setServiceWorkerClient(object : ServiceWorkerClientCompat() {
+                override fun shouldInterceptRequest(
+                    request: WebResourceRequest
+                ): WebResourceResponse? {
+                    if (!routeTrafficBlocked()) return null
+                    return WebResourceResponse(
+                        "text/plain", "utf-8",
+                        ByteArrayInputStream(ByteArray(0))
+                    )
+                }
+            })
+    }
+
     private fun dispatch(event: VpnEvent) {
         vpnState = transition(vpnState, event)
     }
@@ -22035,6 +22260,15 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
                 lastDirectIp = baseline
+                // Same direct window, IPv6 baseline for the
+                // in-WebView leak probe. Null is a real answer
+                // (no IPv6 exit), not a failure: it must not
+                // block connecting.
+                lastDirectIpv6 = IpProbe.fetchPublicIpv6(
+                    shouldContinue = { isCurrent(vpnState, generation) }
+                )
+                directIpv6BaselineKnown = true
+                if (!isCurrent(vpnState, generation)) return@execute
                 tunnelManager.start(runtimeConf)
 
                 // Probe IP lewat tunnel sampai terbukti berganti.
@@ -23330,6 +23564,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun checkForUpdates(manual: Boolean) {
+        // The automatic check must not phone home over the real
+        // IP while the VPN is desired but unproven (startup runs
+        // it beside the reconnect). It stays due and retries on
+        // a later launch; a manual tap is the user's explicit
+        // choice and still works.
+        if (!manual && routeTrafficBlocked()) return
         var checkingDismissed = false
         val checking = if (manual) {
             AlertDialog.Builder(this)
@@ -23824,6 +24064,26 @@ class MainActivity : AppCompatActivity() {
     private fun renderState() {
         if (!::statusText.isInitialized) return
         refreshIsolation()
+        // Freeze page JavaScript while blocked. stopLoading()
+        // and the intercept gate stop resource loads, but a live
+        // page's timers keep running: when the tunnel stops for
+        // the direct-baseline probe (or drops), its WebSocket
+        // reconnect logic — which shouldInterceptRequest never
+        // sees, cookies and all — would otherwise reconnect
+        // over the real IP behind the overlay. pauseTimers() is
+        // process-global, which is exactly the scope wanted
+        // here: every account page and the auth popup freeze
+        // together, and resume together once the route is
+        // proven (or direct is explicitly chosen). The leak
+        // probe is skipped while blocked for the same reason.
+        val timerWebView = webViews.values.firstOrNull() ?: popupWebView
+        if (timerWebView != null) {
+            if (vpnState.blocked) {
+                timerWebView.pauseTimers()
+            } else {
+                timerWebView.resumeTimers()
+            }
+        }
         val state = vpnState
         statusText.text = when (state.status) {
             VpnStatus.DIRECT -> s("VPN mati", "VPN off")

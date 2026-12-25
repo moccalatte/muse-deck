@@ -384,11 +384,19 @@ fun isolationScript(effective: EffectiveIsolation): String {
         };
       }
     } catch (e) {}
-    try {
-      var BlockedRTC = function () { throw new Error('WebRTC diblokir Muse Deck'); };
-      window.RTCPeerConnection = BlockedRTC;
-      window.webkitRTCPeerConnection = BlockedRTC;
-    } catch (e) {}
+    // Locked, not just assigned: a plain assignment leaves a
+    // writable/configurable own property the page can delete or
+    // replace to get the native constructor back.
+    var BlockedRTC = function () { throw new Error('WebRTC diblokir Muse Deck'); };
+    ['RTCPeerConnection', 'webkitRTCPeerConnection'].forEach(function (name) {
+      try {
+        Object.defineProperty(window, name, {
+          value: BlockedRTC, writable: false, configurable: false
+        });
+      } catch (e) {
+        try { window[name] = BlockedRTC; } catch (e2) {}
+      }
+    });
   } catch (e) {}
 })();
 """.trimIndent()

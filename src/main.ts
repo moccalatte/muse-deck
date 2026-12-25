@@ -5195,6 +5195,8 @@ function wireEvents() {
       !host ||
       host.length > 253 ||
       !/^[A-Za-z0-9._:\[\]-]+$/.test(host) ||
+      new TextEncoder().encode(username).length > 255 ||
+      (manualType === "socks5" && new TextEncoder().encode(password).length > 255) ||
       !Number.isInteger(port) ||
       port < 1 ||
       port > 65535

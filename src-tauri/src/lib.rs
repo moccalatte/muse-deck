@@ -117,6 +117,58 @@ mod windows_browser_args_tests {
     }
 }
 
+/// The one proxy every account/auth webview must be created with:
+/// the local forwarder, as a validated `socks5://127.0.0.1:<port>`
+/// URL. This is fail-closed by construction — callers must refuse
+/// to create the webview when this errors. The previous shape,
+/// `if let Ok(proxy_url) = Url::parse(..) { builder.proxy_url(..) }`,
+/// silently created a direct, unproxied webview on any parse
+/// failure: exactly the bypass class of issue #3, on every OS.
+/// On macOS/Linux there is no additional-browser-args drop (that
+/// argument is Windows-only here and in tauri-runtime-wry), so
+/// `proxy_url()` is the whole route: WKWebView applies it via
+/// `WKWebsiteDataStore.proxyConfigurations` (macOS 14+, the
+/// `macos-proxy` feature) and WebKitGTK via
+/// `NetworkProxySettings` Custom on the account's data manager.
+fn validated_forwarder_proxy_url(raw: &str) -> Result<Url, String> {
+    let url =
+        Url::parse(raw).map_err(|_| "The local route forwarder address is invalid.".to_string())?;
+    let loopback = matches!(url.host_str(), Some("127.0.0.1") | Some("[::1]"));
+    if url.scheme() != "socks5"
+        || !loopback
+        || url.port().is_none_or(|port| port == 0)
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("The local route forwarder address is invalid.".to_string());
+    }
+    Ok(url)
+}
+
+#[cfg(test)]
+mod forwarder_proxy_url_tests {
+    use super::validated_forwarder_proxy_url;
+
+    #[test]
+    fn accepts_only_loopback_socks5_with_port() {
+        assert!(validated_forwarder_proxy_url("socks5://127.0.0.1:43123").is_ok());
+        for bad in [
+            // Anything else would create a webview that bypasses
+            // (or misroutes around) the fail-closed forwarder.
+            "http://127.0.0.1:43123",
+            "socks5://192.168.1.1:43123",
+            "socks5://example.com:43123",
+            "socks5://127.0.0.1",
+            "socks5://127.0.0.1:0",
+            "socks5://user:pass@127.0.0.1:43123",
+            "not a url",
+            "",
+        ] {
+            assert!(validated_forwarder_proxy_url(bad).is_err(), "{bad:?}");
+        }
+    }
+}
+
 /// Home URL for account pages. `MUSE_DECK_HOME_URL` may override it
 /// for local smoke tests, but only to a loopback http URL — never to
 /// an arbitrary site, so a stray environment variable cannot point
@@ -1590,13 +1642,25 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
         .on_new_window(move |url, features| {
             // A popup is a separate window: it must not appear over
             // the lock screen or a shell modal, where the account
-            // page behind it is hidden on purpose.
-            {
+            // page behind it is hidden on purpose. It must also
+            // not appear while the route is blocked/connecting/
+            // failed: hidden account pages still run JS, and a
+            // popup (or a system-browser external open) spawned
+            // then bypasses the fail-closed placeholder — worst
+            // case it is created after a toggle's close_auth_popups
+            // sweep and loads on the new route the sign-in was
+            // never started under. The generation is rechecked
+            // after build below for exactly that race.
+            let popup_generation = {
                 let state = app_popup.state::<AppState>();
-                if *state.locked.lock().unwrap() || *state.modal_open.lock().unwrap() {
+                if *state.locked.lock().unwrap()
+                    || *state.modal_open.lock().unwrap()
+                    || !state.machine.lock().unwrap().traffic_allowed()
+                {
                     return NewWindowResponse::Deny;
                 }
-            }
+                state.route_gate.current()
+            };
             // A new-window request is a user-gesture popup
             // (target="_blank", middle/ctrl-click, window.open the
             // init script did not claim), not a subframe load, so
@@ -1658,8 +1722,14 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
                 if extlink::is_signal(url) {
                     // The popup legitimately sits on identity-
                     // provider origins; a foreign iframe origin
-                    // still must not signal.
-                    if extlink::signal_host_allowed(url, test_home_active()) {
+                    // still must not signal. Nor may a popup that
+                    // outlived a lock/modal spawn a system-browser
+                    // tab (real IP) — same gate as account pages.
+                    let gated = {
+                        let state = app_close.state::<AppState>();
+                        *state.locked.lock().unwrap() || *state.modal_open.lock().unwrap()
+                    };
+                    if !gated && extlink::signal_host_allowed(url, test_home_active()) {
                         if let Some(target) = extlink::parse_signal(url) {
                             if let Ok(parsed) = Url::parse(&target) {
                                 open_external_system(&app_close, &parsed);
@@ -1699,9 +1769,12 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
             }
             // Same fixed forwarder proxy + browser args as every other
             // webview, so WebView2 environment options always match.
+            // Fail closed: a popup without the proxy would sign in on
+            // the real IP, so deny it instead of creating it direct.
             let forwarder_url = app_popup.state::<AppState>().forwarder.proxy_url();
-            if let Ok(proxy_url) = Url::parse(&forwarder_url) {
-                window_builder = window_builder.proxy_url(proxy_url);
+            match validated_forwarder_proxy_url(&forwarder_url) {
+                Ok(proxy_url) => window_builder = window_builder.proxy_url(proxy_url),
+                Err(_) => return NewWindowResponse::Deny,
             }
             #[cfg(target_os = "windows")]
             {
@@ -1730,7 +1803,26 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
                 )
             });
             match window_builder.build() {
-                Ok(window) => NewWindowResponse::Create { window },
+                Ok(window) => {
+                    // Recheck after build: a route toggle / lock /
+                    // modal landing during build already swept
+                    // close_auth_popups before this window was
+                    // registered, so it would survive onto a route
+                    // (or lock screen) it was not opened under.
+                    // A toggle after this recheck sees the
+                    // registered window and closes it normally.
+                    let state = app_popup.state::<AppState>();
+                    let still_allowed = state.route_gate.is_current(popup_generation)
+                        && !*state.locked.lock().unwrap()
+                        && !*state.modal_open.lock().unwrap()
+                        && state.machine.lock().unwrap().traffic_allowed();
+                    if still_allowed {
+                        NewWindowResponse::Create { window }
+                    } else {
+                        let _ = window.close();
+                        NewWindowResponse::Deny
+                    }
+                }
                 Err(_) => NewWindowResponse::Deny,
             }
         })
@@ -1801,10 +1893,10 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
         let store = state.store.lock().unwrap();
         builder = apply_profile(builder, &store, account);
     }
+    // Fail closed: never create an account webview without the
+    // forwarder proxy (see validated_forwarder_proxy_url).
     let forwarder_url = state.forwarder.proxy_url();
-    if let Ok(proxy_url) = Url::parse(&forwarder_url) {
-        builder = builder.proxy_url(proxy_url);
-    }
+    builder = builder.proxy_url(validated_forwarder_proxy_url(&forwarder_url)?);
     #[cfg(target_os = "windows")]
     {
         builder = builder.additional_browser_args(&state.browser_args);
@@ -2156,6 +2248,40 @@ fn refresh_tray_menu(app: &AppHandle, lang: &str) {
     }
 }
 
+/// Probe the public IP through a throwaway forwarder set to
+/// `upstream` — the exact code path account pages use (SOCKS5
+/// greeting, domain forwarded unresolved, upstream dial with its
+/// credentials), without unblocking the real forwarder first.
+/// Probing the engine/manual proxy directly proved a different
+/// path than the page's: a forwarder-side failure (oversized
+/// SOCKS credentials, HTTP CONNECT shape, bracketed host) could
+/// still flip the route to Connected with dead pages, and the
+/// monitor's later forwarder probes failing never dropped a
+/// manual/Xray/SSH route.
+fn probe_via_upstream(upstream: &Upstream) -> Result<String, String> {
+    let probe_forwarder = Forwarder::start()?;
+    probe_forwarder.set_mode(upstream.clone());
+    ip::probe_public_ip(Some(&probe_forwarder.proxy_url()))
+}
+
+/// Prove an upstream actually carries traffic and changed the
+/// public IP, through the forwarder path (see above).
+fn verify_upstream_route(
+    state: &AppState,
+    upstream: Upstream,
+    what: &str,
+) -> Result<(Upstream, Option<String>), String> {
+    let route_ip = probe_via_upstream(&upstream)
+        .map_err(|e| format!("The {what} is up but traffic does not flow through it yet. {e}"))?;
+    let direct_ip = state.direct_ip.lock().unwrap().clone();
+    if !route::ip_proves_route_change(direct_ip.as_deref(), &route_ip) {
+        return Err(format!(
+            "The public IP did not change ({route_ip}), so the {what} is not actually carrying traffic. Account traffic stays blocked."
+        ));
+    }
+    Ok((upstream, Some(route_ip)))
+}
+
 /// Prove a loopback SOCKS5 upstream (Xray/SSH) actually carries
 /// traffic and changed the public IP — the same fail-closed proof
 /// the WireGuard route requires before unblocking.
@@ -2164,27 +2290,23 @@ fn verify_local_socks_route(
     socks_port: u16,
     what: &str,
 ) -> Result<(Upstream, Option<String>), String> {
-    let proxy_url = format!("socks5://127.0.0.1:{socks_port}");
-    let route_ip = ip::probe_public_ip(Some(&proxy_url))
-        .map_err(|e| format!("The {what} is up but traffic does not flow through it yet. {e}"))?;
-    let direct_ip = state.direct_ip.lock().unwrap().clone();
-    if !route::ip_proves_route_change(direct_ip.as_deref(), &route_ip) {
-        return Err(format!(
-            "The public IP did not change ({route_ip}), so the {what} is not actually carrying traffic. Account traffic stays blocked."
-        ));
-    }
-    Ok((
+    verify_upstream_route(
+        state,
         Upstream::Socks5 {
             host: "127.0.0.1".to_string(),
             port: socks_port,
             username: String::new(),
             password: String::new(),
         },
-        Some(route_ip),
-    ))
+        what,
+    )
 }
 
-fn ensure_direct_baseline(state: &AppState) {
+/// Refresh the direct-IP baseline and report whether one is
+/// known. Without a baseline, "the IP changed" cannot be
+/// proven, so non-direct routes must fail closed instead of
+/// trusting any exit IP the route happens to present.
+fn ensure_direct_baseline(state: &AppState) -> bool {
     // Refresh on every connect, not just the first: the baseline is
     // the leak reference, and a stale one (network changed, ISP
     // rotated the address) makes a leaking route look "changed"
@@ -2192,7 +2314,32 @@ fn ensure_direct_baseline(state: &AppState) {
     // than dropping to the weaker unknown-baseline path.
     if let Ok(direct) = ip::probe_public_ip_quick(None) {
         *state.direct_ip.lock().unwrap() = Some(direct);
+        return true;
     }
+    if state.direct_ip.lock().unwrap().is_some() {
+        return true;
+    }
+    // No baseline yet (first connect / restart) and the quick
+    // probe failed: one full-timeout attempt before giving up,
+    // so a slow echo service does not strand a working route.
+    if let Ok(direct) = ip::probe_public_ip(None) {
+        *state.direct_ip.lock().unwrap() = Some(direct);
+        return true;
+    }
+    false
+}
+
+const NO_BASELINE_MESSAGE: &str = "Muse Deck could not check your real public IP first, so it cannot prove this route changed it. Account traffic stays blocked. Check the connection and try again, or switch to Direct.";
+
+/// Write a probed public IP only if the route generation it was
+/// probed under is still current, atomically against a newer
+/// request registering. A bare is_current check then write let a
+/// toggle landing between them display the old route's IP as the
+/// new route's (e.g. VPN IP shown while already Direct).
+fn write_public_ip_if_current(state: &AppState, generation: u64, ip: String) {
+    state.route_gate.run_if_current(generation, || {
+        *state.public_ip.lock().unwrap() = Some(ip);
+    });
 }
 
 /// Install a verified tunnel engine only if this attempt is still
@@ -2336,7 +2483,9 @@ fn apply_route(app: &AppHandle, pref: RoutePref, generation: u64) {
                     return Err("__superseded__".to_string());
                 }
                 // Baseline direct IP before the tunnel exists.
-                ensure_direct_baseline(&state);
+                if !ensure_direct_baseline(&state) {
+                    return Err(NO_BASELINE_MESSAGE.to_string());
+                }
                 if superseded(&state) {
                     return Err("__superseded__".to_string());
                 }
@@ -2358,38 +2507,35 @@ fn apply_route(app: &AppHandle, pref: RoutePref, generation: u64) {
                     tunnel.stop();
                     return Err("__superseded__".to_string());
                 }
-                let proxy_url = format!("socks5://127.0.0.1:{socks_port}");
-                let route_ip = match ip::probe_public_ip(Some(&proxy_url)) {
-                    Ok(ip) => ip,
-                    Err(e) => {
+                // Verify through the forwarder path pages use,
+                // not straight at the tunnel SOCKS port.
+                let verified = verify_local_socks_route(&state, socks_port, "VPN tunnel");
+                // The socks port was picked before the engine
+                // bound it (TOCTOU): if something else grabbed it
+                // and the engine died on bind, a probe through the
+                // squatter must not install a dead engine as the
+                // verified route.
+                if tunnel.process_exited() {
+                    tunnel.stop();
+                    return Err(
+                        "The VPN engine stopped while connecting. Account traffic stays blocked. Try again."
+                            .to_string(),
+                    );
+                }
+                let verified = match verified {
+                    Ok(verified) => verified,
+                    Err(message) => {
                         tunnel.stop();
-                        return Err(format!(
-                            "The tunnel is up but traffic does not flow through it yet. {e}"
-                        ));
+                        return Err(message);
                     }
                 };
-                let direct_ip = state.direct_ip.lock().unwrap().clone();
-                if !route::ip_proves_route_change(direct_ip.as_deref(), &route_ip) {
-                    tunnel.stop();
-                    return Err(format!(
-                        "The public IP did not change ({route_ip}), so the VPN is not actually carrying traffic. Account traffic stays blocked."
-                    ));
-                }
                 if let Err(mut stale) =
                     install_engine(&state, generation, tunnel::Engine::Wireproxy(tunnel))
                 {
                     stale.stop();
                     return Err("__superseded__".to_string());
                 }
-                Ok((
-                    Upstream::Socks5 {
-                        host: "127.0.0.1".to_string(),
-                        port: socks_port,
-                        username: String::new(),
-                        password: String::new(),
-                    },
-                    Some(route_ip),
-                ))
+                Ok(verified)
             }
             RoutePref::Manual {
                 proxy_type,
@@ -2405,7 +2551,9 @@ fn apply_route(app: &AppHandle, pref: RoutePref, generation: u64) {
                     Ok(None) => {}
                     Err(()) => return Err("__superseded__".to_string()),
                 }
-                ensure_direct_baseline(&state);
+                if !ensure_direct_baseline(&state) {
+                    return Err(NO_BASELINE_MESSAGE.to_string());
+                }
                 if superseded(&state) {
                     return Err("__superseded__".to_string());
                 }
@@ -2421,44 +2569,25 @@ fn apply_route(app: &AppHandle, pref: RoutePref, generation: u64) {
                         }
                     }
                 };
-                // Unknown types fail closed instead of silently
-                // becoming SOCKS5 (crafted state/backup).
-                let scheme = match proxy_type.as_str() {
-                    "http" => "http",
-                    "socks5" => "socks5",
-                    _ => {
-                        return Err(
-                            "That manual proxy type is not supported. Pick SOCKS5 or HTTP and apply again. Account traffic stays blocked."
-                                .to_string(),
-                        );
-                    }
-                };
-                let auth = if username.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        "{}:{}@",
-                        percent_encode(username),
-                        percent_encode(&password)
-                    )
-                };
+                // Unknown types / crafted hosts fail closed
+                // instead of silently becoming SOCKS5 or dialing
+                // something the live form would reject (hand-edited
+                // state, backup from another machine). SOCKS5
+                // credentials are length-prefixed bytes: over 255
+                // the forwarder could never authenticate, however
+                // a direct probe might have fared.
+                if !route::manual_route_valid(proxy_type, host, *port)
+                    || username.len() > 255
+                    || (proxy_type == "socks5" && password.len() > 255)
+                {
+                    return Err(
+                        "That manual proxy setting is not valid. Check the type, host, port, and credentials, then apply again. Account traffic stays blocked."
+                            .to_string(),
+                    );
+                }
                 // IPv6 literals need brackets in a URL but not when
                 // dialing; validation allows the bare form.
                 let bare_host = host.trim().trim_start_matches('[').trim_end_matches(']');
-                let url_host = if bare_host.contains(':') {
-                    format!("[{bare_host}]")
-                } else {
-                    bare_host.to_string()
-                };
-                let proxy_url = format!("{scheme}://{auth}{url_host}:{port}");
-                let route_ip = ip::probe_public_ip(Some(&proxy_url))
-                    .map_err(|e| format!("The manual proxy did not answer. {e}"))?;
-                let direct_ip = state.direct_ip.lock().unwrap().clone();
-                if !route::ip_proves_route_change(direct_ip.as_deref(), &route_ip) {
-                    return Err(format!(
-                        "The public IP did not change ({route_ip}) through this proxy. Account traffic stays blocked."
-                    ));
-                }
                 let upstream = if proxy_type == "http" {
                     Upstream::Http {
                         host: bare_host.to_string(),
@@ -2474,7 +2603,9 @@ fn apply_route(app: &AppHandle, pref: RoutePref, generation: u64) {
                         password: password.clone(),
                     }
                 };
-                Ok((upstream, Some(route_ip)))
+                // Verify through the forwarder path pages use,
+                // with the exact upstream that will be installed.
+                verify_upstream_route(&state, upstream, "manual proxy")
             }
             RoutePref::Xray { profile_id } => {
                 let (meta, link_text, lang) = {
@@ -2491,6 +2622,14 @@ fn apply_route(app: &AppHandle, pref: RoutePref, generation: u64) {
                                 .to_string(),
                         );
                     };
+                    // Kind must match the route (crafted state): an
+                    // SSH profile's secret is not a VLESS link.
+                    if meta.kind == "ssh" {
+                        return Err(
+                            "That profile is an SSH profile, not VLESS/VMess. Pick the right route under Other route options."
+                                .to_string(),
+                        );
+                    }
                     let link_text = match store.vault_get(profile_id) {
                         Ok(Some(text)) => text,
                         _ => {
@@ -2509,7 +2648,9 @@ fn apply_route(app: &AppHandle, pref: RoutePref, generation: u64) {
                 if superseded(&state) {
                     return Err("__superseded__".to_string());
                 }
-                ensure_direct_baseline(&state);
+                if !ensure_direct_baseline(&state) {
+                    return Err(NO_BASELINE_MESSAGE.to_string());
+                }
                 if superseded(&state) {
                     return Err("__superseded__".to_string());
                 }
@@ -2531,6 +2672,16 @@ fn apply_route(app: &AppHandle, pref: RoutePref, generation: u64) {
                 }
                 match verify_local_socks_route(&state, socks_port, &meta.summary) {
                     Ok(result) => {
+                        // Port TOCTOU / dead session: a probe
+                        // through a squatter on the picked port
+                        // must not install a dead engine.
+                        if engine.process_exited() {
+                            engine.stop();
+                            return Err(
+                                "The Xray engine stopped while connecting. Account traffic stays blocked. Try again."
+                                    .to_string(),
+                            );
+                        }
                         if let Err(mut stale) =
                             install_engine(&state, generation, tunnel::Engine::Xray(engine))
                         {
@@ -2560,6 +2711,12 @@ fn apply_route(app: &AppHandle, pref: RoutePref, generation: u64) {
                                 .to_string(),
                         );
                     };
+                    if meta.kind != "ssh" {
+                        return Err(
+                            "That profile is not an SSH profile. Pick the right route under Other route options."
+                                .to_string(),
+                        );
+                    }
                     let secret_text = match store.vault_get(profile_id) {
                         Ok(Some(text)) => text,
                         _ => {
@@ -2583,7 +2740,9 @@ fn apply_route(app: &AppHandle, pref: RoutePref, generation: u64) {
                 if superseded(&state) {
                     return Err("__superseded__".to_string());
                 }
-                ensure_direct_baseline(&state);
+                if !ensure_direct_baseline(&state) {
+                    return Err(NO_BASELINE_MESSAGE.to_string());
+                }
                 if superseded(&state) {
                     return Err("__superseded__".to_string());
                 }
@@ -2623,6 +2782,16 @@ fn apply_route(app: &AppHandle, pref: RoutePref, generation: u64) {
                 }
                 match verify_local_socks_route(&state, socks_port, "SSH tunnel") {
                     Ok(result) => {
+                        // Port TOCTOU / dead session: a probe
+                        // through a squatter on the picked port
+                        // must not install a dead engine.
+                        if engine.process_exited() {
+                            engine.stop();
+                            return Err(
+                                "The SSH tunnel stopped while connecting. Account traffic stays blocked. Try again."
+                                    .to_string(),
+                            );
+                        }
                         if let Err(mut stale) =
                             install_engine(&state, generation, tunnel::Engine::Ssh(engine))
                         {
@@ -2830,6 +2999,32 @@ fn percent_encode(s: &str) -> String {
 }
 
 fn request_route(app: AppHandle, pref: RoutePref) {
+    request_route_decided(app, move |_| Some(pref));
+}
+
+/// Request a route whose preference is decided from current
+/// state *inside* the route gate (toggle, no-VPN mode, retry).
+/// Deciding outside the gate raced: two rapid VPN toggles both
+/// read "VPN" and both requested Direct, leaving the real IP
+/// exposed after the second press meant "back on". Returning
+/// `None` from `decide` makes no request (idempotent no-op).
+/// Returns the decided preference, if a request was made.
+fn request_route_decided(
+    app: AppHandle,
+    decide: impl FnOnce(&AppState) -> Option<RoutePref>,
+) -> Option<RoutePref> {
+    request_route_decided_if(app, None, decide)
+}
+
+/// Like `request_route_decided`, but only while `expected` is
+/// still the newest generation (auto-reconnect: a user toggle
+/// landing after the backoff check must win, not be overridden
+/// by the stale reconnect request).
+fn request_route_decided_if(
+    app: AppHandle,
+    expected: Option<u64>,
+    decide: impl FnOnce(&AppState) -> Option<RoutePref>,
+) -> Option<RoutePref> {
     let state = app.state::<AppState>();
     // Bump + persist + fail-closed block are one gated section:
     // the generation bump, persisting the desired route (and the
@@ -2845,7 +3040,7 @@ fn request_route(app: AppHandle, pref: RoutePref) {
     // serialized behind any in-flight attempt, whose tunnel
     // start + probes can take tens of seconds; pages must not
     // keep loading on the old route meanwhile).
-    let generation = state.route_gate.request(|| {
+    let register = |pref: &RoutePref| {
         {
             let mut store = state.store.lock().unwrap();
             store.state.apply_route_preference(pref.clone());
@@ -2859,7 +3054,18 @@ fn request_route(app: AppHandle, pref: RoutePref) {
         state.forwarder.set_mode(Upstream::Blocked);
         hide_account_webviews(&app);
         close_auth_popups(&app);
-    });
+    };
+    let decided = match expected {
+        Some(generation) => {
+            state
+                .route_gate
+                .request_decided_if_current(generation, || decide(&state), register)
+        }
+        None => state
+            .route_gate
+            .request_decided(|| decide(&state), register),
+    };
+    let (generation, pref) = decided?;
     emit_state(&app);
     if pref.is_direct() {
         // Direct is the explicit escape hatch ("no VPN/proxy
@@ -2871,16 +3077,19 @@ fn request_route(app: AppHandle, pref: RoutePref) {
         // rechecks the generation inside the gate and never runs
         // (see apply_route), and it can no longer install or
         // stop an engine (install_engine / take_engine_if_current).
+        let applied = pref.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            apply_route(&app, pref, generation);
+            apply_route(&app, applied, generation);
         });
-        return;
+        return Some(pref);
     }
     let lock = state.route_lock.clone();
+    let applied = pref.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = lock.lock().unwrap();
-        apply_route(&app, pref, generation);
+        apply_route(&app, applied, generation);
     });
+    Some(pref)
 }
 
 // ---------------------------------------------------------------- commands
@@ -2898,7 +3107,19 @@ async fn set_route(app: AppHandle, pref: RoutePref) -> Result<Snapshot, String> 
     if *app.state::<AppState>().locked.lock().unwrap() {
         return Err("Muse Deck is locked.".to_string());
     }
-    if let RoutePref::Manual { host, port, .. } = &pref {
+    if let RoutePref::Manual {
+        proxy_type,
+        host,
+        port,
+        username,
+    } = &pref
+    {
+        if !matches!(proxy_type.as_str(), "socks5" | "http") || username.len() > 255 {
+            return Err(
+                "That manual proxy setting is not valid. Check the type and username, then apply again."
+                    .to_string(),
+            );
+        }
         let host = host.trim();
         if host.is_empty() || *port == 0 {
             return Err("Enter the proxy host and port first.".to_string());
@@ -2925,13 +3146,12 @@ async fn retry_route(app: AppHandle) -> Result<Snapshot, String> {
     if *app.state::<AppState>().locked.lock().unwrap() {
         return Err("Muse Deck is locked.".to_string());
     }
-    let pref = {
-        let state = app.state::<AppState>();
-        let store = state.store.lock().unwrap();
-        store.state.route.clone()
-    };
     *app.state::<AppState>().reconnect_attempts.lock().unwrap() = 0;
-    request_route(app.clone(), pref);
+    // Decide inside the gate: reading the route first and then
+    // requesting it could resurrect a route the user just left.
+    request_route_decided(app.clone(), |state| {
+        Some(state.store.lock().unwrap().state.route.clone())
+    });
     Ok(snapshot(&app))
 }
 
@@ -2960,11 +3180,16 @@ async fn set_no_vpn_mode(app: AppHandle, enabled: bool) -> Result<NoVpnModeResul
     if *app.state::<AppState>().locked.lock().unwrap() {
         return Err("Muse Deck is locked.".to_string());
     }
-    let mut nothing_to_restore = false;
-    let target = {
-        let state = app.state::<AppState>();
+    // Decide + register inside the gate: reading the route first
+    // let a racing toggle/hotkey change it between the read and
+    // the request, so this call then overrode the newer choice
+    // (e.g. restoring the VPN right after the user went Direct,
+    // or going Direct right after they picked a manual proxy).
+    let nothing_to_restore = std::sync::Arc::new(std::sync::Mutex::new(false));
+    let flag = nothing_to_restore.clone();
+    request_route_decided(app.clone(), move |state| {
         let mut store = state.store.lock().unwrap();
-        if enabled {
+        let target = if enabled {
             if store.state.route.is_direct() {
                 None
             } else {
@@ -2981,19 +3206,22 @@ async fn set_no_vpn_mode(app: AppHandle, enabled: bool) -> Result<NoVpnModeResul
                     // with what just happened.
                     if store.state.previous_non_direct_route.is_some() {
                         store.state.previous_non_direct_route = None;
-                        store.save_state()?;
+                        let _ = store.save_state();
                     }
-                    nothing_to_restore = true;
+                    *flag.lock().unwrap() = true;
                     None
                 }
             }
+        };
+        drop(store);
+        if target.is_some() {
+            // A manual route action resets the reconnect budget;
+            // an idempotent no-op must not.
+            *state.reconnect_attempts.lock().unwrap() = 0;
         }
-    };
-    if let Some(pref) = target {
-        // A manual route action resets the auto-reconnect budget.
-        *app.state::<AppState>().reconnect_attempts.lock().unwrap() = 0;
-        request_route(app.clone(), pref);
-    }
+        target
+    });
+    let nothing_to_restore = *nothing_to_restore.lock().unwrap();
     Ok(NoVpnModeResult {
         snapshot: snapshot(&app),
         nothing_to_restore,
@@ -3016,23 +3244,20 @@ async fn check_ip(app: AppHandle) -> Result<Snapshot, String> {
         if !state.route_gate.is_current(generation) {
             return;
         }
-        // Recheck after the probe too: a route change mid-probe
-        // makes the result describe the old route.
-        let fresh = |state: &AppState| state.route_gate.is_current(generation);
+        // Writes are gated on the generation: a route change
+        // mid-probe makes the result describe the old route.
         match phase {
             Phase::Connected => {
                 if let Ok(ip) = ip::probe_public_ip(Some(proxy.as_str())) {
-                    if fresh(&state) {
-                        *state.public_ip.lock().unwrap() = Some(ip);
-                    }
+                    write_public_ip_if_current(&state, generation, ip);
                 }
             }
             Phase::Off => {
                 if let Ok(ip) = ip::probe_public_ip(None) {
-                    if fresh(&state) {
+                    state.route_gate.run_if_current(generation, || {
                         *state.direct_ip.lock().unwrap() = Some(ip.clone());
                         *state.public_ip.lock().unwrap() = Some(ip);
-                    }
+                    });
                 }
             }
             _ => {}
@@ -4453,6 +4678,11 @@ async fn set_modal_open(app: AppHandle, open: bool) -> Result<(), String> {
         let state = app.state::<AppState>();
         *state.modal_open.lock().unwrap() = open;
     }
+    if open {
+        // An already-open auth popup is a separate window and
+        // would stay visible/interactive over the modal.
+        close_auth_popups(&app);
+    }
     // show_active respects both modal state and route phase.
     show_active_account_webview(&app);
     Ok(())
@@ -4553,9 +4783,14 @@ fn import_profile_inner(
         }
     };
     let profile_id = heal_target.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    {
+    let (route_is_vpn, persisted) = {
         let state = app.state::<AppState>();
         let mut store = state.store.lock().unwrap();
+        // A vault failure before any in-memory change is a clean
+        // error; a save failure after the selection change is
+        // not — the reconnect below must still run so the old
+        // tunnel does not keep carrying traffic under the new
+        // selection, and only then is the error reported.
         store.vault_put(&profile_id, &text)?;
         if let Some(existing) = store.state.profiles.iter_mut().find(|p| p.id == profile_id) {
             existing.provider = wgconf::sanitize_name(&provider, "WireGuard");
@@ -4576,7 +4811,19 @@ fn import_profile_inner(
             });
         }
         store.state.selected_profile_id = Some(profile_id);
-        store.save_state()?;
+        let persisted = store.save_state();
+        (matches!(store.state.route, RoutePref::Vpn), persisted)
+    };
+    if route_is_vpn {
+        // The imported profile is now selected; reconnect through it
+        // instead of silently staying on the previous tunnel.
+        // Block before emitting/toasting, so no snapshot shows the
+        // imported profile as Connected on the old exit.
+        request_route(app.clone(), RoutePref::Vpn);
+    } else {
+        // Selected profile changed: isolation follows it immediately,
+        // VPN off included.
+        refresh_isolation(app, true);
     }
     record_activity(app, "profile-import", None, "wireguard");
     if !summary.full_tunnel {
@@ -4586,20 +4833,7 @@ fn import_profile_inner(
         );
     }
     emit_state(app);
-    let route_is_vpn = {
-        let state = app.state::<AppState>();
-        let store = state.store.lock().unwrap();
-        matches!(store.state.route, RoutePref::Vpn)
-    };
-    if route_is_vpn {
-        // The imported profile is now selected; reconnect through it
-        // instead of silently staying on the previous tunnel.
-        request_route(app.clone(), RoutePref::Vpn);
-    } else {
-        // Selected profile changed: isolation follows it immediately,
-        // VPN off included.
-        refresh_isolation(app, true);
-    }
+    persisted?;
     Ok(snapshot(app))
 }
 
@@ -4638,7 +4872,7 @@ async fn import_profile_text(
 
 #[tauri::command]
 async fn select_profile(app: AppHandle, profile_id: String) -> Result<Snapshot, String> {
-    let (route_is_vpn, isolation_changed) = {
+    let (route_is_vpn, isolation_changed, persisted) = {
         let state = app.state::<AppState>();
         let mut store = state.store.lock().unwrap();
         if !store.state.profiles.iter().any(|p| p.id == profile_id) {
@@ -4646,25 +4880,32 @@ async fn select_profile(app: AppHandle, profile_id: String) -> Result<Snapshot, 
         }
         let before = current_effective(&store);
         store.state.selected_profile_id = Some(profile_id);
-        store.save_state()?;
+        // A persist failure must not strand the old tunnel
+        // running under the new selection: the reconnect below
+        // still happens (and re-persists), then the error is
+        // reported.
+        let persisted = store.save_state();
         (
             matches!(store.state.route, RoutePref::Vpn),
             effective_values_changed(&before, &current_effective(&store)),
+            persisted,
         )
     };
-    emit_state(&app);
-    // Live config follows the new profile right away; the route
-    // reconnect below reloads pages atomically once verified.
-    refresh_isolation(&app, false);
     if route_is_vpn {
         // Switching profile while connected must reconnect through
         // the new profile (fail-closed), never silently stay on the
-        // old tunnel. The frontend used to be responsible for this;
+        // old tunnel. Block first, before emitting a snapshot that
+        // shows the new profile as Connected or pushing its
+        // isolation values onto pages still exiting via the old
+        // profile. The frontend used to be responsible for this;
         // the backend owns it now so no caller can forget.
         request_route(app.clone(), RoutePref::Vpn);
+        refresh_isolation(&app, false);
     } else {
         refresh_isolation(&app, isolation_changed);
     }
+    emit_state(&app);
+    persisted?;
     Ok(snapshot(&app))
 }
 
@@ -4693,7 +4934,7 @@ async fn rename_profile(
 
 #[tauri::command]
 async fn delete_profile(app: AppHandle, profile_id: String) -> Result<Snapshot, String> {
-    let (reapply_vpn, isolation_changed) = {
+    let (reapply_vpn, isolation_changed, persisted) = {
         let state = app.state::<AppState>();
         let mut store = state.store.lock().unwrap();
         if !store.state.profiles.iter().any(|p| p.id == profile_id) {
@@ -4709,16 +4950,22 @@ async fn delete_profile(app: AppHandle, profile_id: String) -> Result<Snapshot, 
         if was_selected {
             store.state.selected_profile_id = store.state.profiles.first().map(|p| p.id.clone());
         }
-        store.vault_remove(&profile_id)?;
-        store.save_state()?;
+        // Vault/persist failure after the in-memory delete must
+        // not leave a tunnel running on the deleted profile:
+        // reapply below regardless, then report the error.
+        let persisted = store
+            .vault_remove(&profile_id)
+            .and_then(|()| store.save_state());
         (
             was_selected && route_is_vpn,
             effective_values_changed(&before, &current_effective(&store)),
+            persisted,
         )
     };
-    emit_state(&app);
     if reapply_vpn {
         // Never keep a tunnel running on a deleted profile.
+        // Block before emitting, so no snapshot shows the
+        // fallback profile as Connected on the deleted tunnel.
         request_route(app.clone(), RoutePref::Vpn);
     } else {
         // Selection may have fallen back to another profile (or none
@@ -4726,6 +4973,8 @@ async fn delete_profile(app: AppHandle, profile_id: String) -> Result<Snapshot, 
         // reload when the presented values actually changed.
         refresh_isolation(&app, isolation_changed);
     }
+    emit_state(&app);
+    persisted?;
     Ok(snapshot(&app))
 }
 
@@ -4917,7 +5166,7 @@ async fn delete_alt_profile(app: AppHandle, profile_id: String) -> Result<Snapsh
     if *app.state::<AppState>().locked.lock().unwrap() {
         return Err("Muse Deck is locked.".to_string());
     }
-    let reapply = {
+    let (reapply, persisted) = {
         let state = app.state::<AppState>();
         let mut store = state.store.lock().unwrap();
         // Validate before touching the vault: vault keys share
@@ -4932,18 +5181,25 @@ async fn delete_alt_profile(app: AppHandle, profile_id: String) -> Result<Snapsh
         // A remembered previous route must not restore a deleted
         // profile when no-VPN mode is turned off later.
         store.state.forget_deleted_alt_profile(&profile_id);
-        store.vault_remove(&profile_id)?;
         if was_active {
             store.state.route = RoutePref::Direct;
         }
-        store.save_state()?;
-        was_active
+        // As in delete_profile: a vault/persist failure after the
+        // in-memory delete must not leave the deleted profile's
+        // tunnel carrying traffic behind a Direct-looking state.
+        let persisted = store
+            .vault_remove(&profile_id)
+            .and_then(|()| store.save_state());
+        (was_active, persisted)
     };
-    emit_state(&app);
     if reapply {
         // Never keep a tunnel running on a deleted profile.
+        // Request before emitting, so no snapshot claims Direct
+        // while the forwarder still exits via the deleted route.
         request_route(app.clone(), RoutePref::Direct);
     }
+    emit_state(&app);
+    persisted?;
     Ok(snapshot(&app))
 }
 
@@ -6351,16 +6607,28 @@ fn toggle_vpn(app: &AppHandle) {
         show_main_window(app);
         return;
     }
-    let (pref, has_profiles) = {
+    // Decide inside the gate (see request_route_decided): two
+    // rapid hotkey/tray toggles must alternate, never both land
+    // on Direct and leave the real IP exposed.
+    let needs_profile = std::sync::Arc::new(std::sync::Mutex::new(false));
+    let flag = needs_profile.clone();
+    request_route_decided(app.clone(), move |state| {
         let store = state.store.lock().unwrap();
-        (store.state.route.clone(), !store.state.profiles.is_empty())
-    };
-    *state.reconnect_attempts.lock().unwrap() = 0;
-    if matches!(pref, RoutePref::Vpn) {
-        request_route(app.clone(), RoutePref::Direct);
-    } else if has_profiles {
-        request_route(app.clone(), RoutePref::Vpn);
-    } else {
+        let target = if matches!(store.state.route, RoutePref::Vpn) {
+            Some(RoutePref::Direct)
+        } else if !store.state.profiles.is_empty() {
+            Some(RoutePref::Vpn)
+        } else {
+            *flag.lock().unwrap() = true;
+            None
+        };
+        drop(store);
+        if target.is_some() {
+            *state.reconnect_attempts.lock().unwrap() = 0;
+        }
+        target
+    });
+    if *needs_profile.lock().unwrap() {
         show_main_window(app);
         toast(
             app,
@@ -6977,7 +7245,11 @@ async fn import_backup(app: AppHandle, password: String) -> Result<Snapshot, Str
         store.state.accounts.clone()
     };
     let imported_route = payload.state.route.clone();
-    {
+    // A vault/persist failure after the in-memory state swap
+    // must not leave the previous route carrying traffic behind
+    // imported state: the reapply below still runs (and blocks
+    // first), then the error is reported instead of success.
+    let persisted = {
         let state = app.state::<AppState>();
         let mut store = state.store.lock().unwrap();
         // Keep this machine's lock settings; the backup carries none.
@@ -7009,9 +7281,10 @@ async fn import_backup(app: AppHandle, password: String) -> Result<Snapshot, Str
         store.state.lock_enabled = lock_enabled;
         store.state.lock_hash = lock_hash;
         store.state.auto_lock_minutes = auto_lock;
-        store.replace_vault_entries(&payload.vault_entries)?;
-        store.save_state()?;
-    }
+        store
+            .replace_vault_entries(&payload.vault_entries)
+            .and_then(|()| store.save_state())
+    };
     app.state::<AppState>().agent_radar.lock().unwrap().clear();
     clear_auto_approve_state(&app);
     // Imported auto-approve arrives switched off (backup.rs);
@@ -7055,16 +7328,19 @@ async fn import_backup(app: AppHandle, password: String) -> Result<Snapshot, Str
             }
         }
     }
-    emit_state(&app);
-    toast(
-        &app,
-        "Backup imported. Muse sign-in sessions are not part of a backup, so sign in again on each account.",
-    );
     // Route first (request_route blocks immediately and apply_route
     // creates webviews only after verification): creating account
     // webviews before this used to load them on the *previous*
     // route, e.g. direct, while the imported route was a VPN.
+    // Emit only after the block, so no snapshot shows the
+    // imported route as Connected on the previous exit.
     request_route(app.clone(), imported_route);
+    emit_state(&app);
+    persisted?;
+    toast(
+        &app,
+        "Backup imported. Muse sign-in sessions are not part of a backup, so sign in again on each account.",
+    );
     Ok(snapshot(&app))
 }
 
@@ -7195,17 +7471,18 @@ fn schedule_auto_reconnect(app: &AppHandle, pref: &RoutePref, reason: &str) -> b
         // the same preference, which pref+phase alone cannot see.
         std::thread::sleep(std::time::Duration::from_secs(1u64 << attempt));
         let state = app_clone.state::<AppState>();
-        if !state.route_gate.is_current(generation) || *state.locked.lock().unwrap() {
+        if *state.locked.lock().unwrap() {
             return;
         }
-        let current_pref = {
-            let store = state.store.lock().unwrap();
-            store.state.route.clone()
-        };
-        let phase = state.machine.lock().unwrap().phase;
-        if current_pref == pref && phase == Phase::Connecting {
-            request_route(app_clone, pref);
-        }
+        // Generation + preference + phase are rechecked inside
+        // the gate, atomically with the bump: a user toggle
+        // landing after a bare check here used to be overridden
+        // by this stale reconnect.
+        request_route_decided_if(app_clone, Some(generation), move |state| {
+            let current_pref = state.store.lock().unwrap().state.route.clone();
+            let phase = state.machine.lock().unwrap().phase;
+            (current_pref == pref && phase == Phase::Connecting).then_some(pref)
+        });
     });
     true
 }
@@ -7310,7 +7587,7 @@ fn monitor_loop(app: AppHandle) {
                             }
                             // TCP through the tunnel works; only
                             // ICMP is being dropped. Stay connected.
-                            *state.public_ip.lock().unwrap() = Some(ip);
+                            write_public_ip_if_current(&state, generation, ip);
                             emit_state(&app);
                         }
                         Ok(_) => {
@@ -7354,9 +7631,7 @@ fn monitor_loop(app: AppHandle) {
                             {
                                 ProbeOutcome::Direct
                             } else {
-                                if !route_changed(&state) {
-                                    *state.public_ip.lock().unwrap() = Some(ip);
-                                }
+                                write_public_ip_if_current(&state, generation, ip);
                                 ProbeOutcome::Changed
                             }
                         }
@@ -7400,7 +7675,7 @@ fn monitor_loop(app: AppHandle) {
                                         if route_changed(&state) {
                                             continue;
                                         }
-                                        *state.public_ip.lock().unwrap() = Some(ip);
+                                        write_public_ip_if_current(&state, generation, ip);
                                         reverify.observe(ProbeOutcome::Changed);
                                     }
                                     Err(_) => {
@@ -7601,6 +7876,11 @@ pub fn run() {
             // Leak-test exit-IP probes go through this forwarder, the
             // exact upstream account traffic uses.
             let leak_port = leak::start_server(forwarder.proxy_url()).unwrap_or(0);
+            // WebKitGTK sends the loopback leak page through the
+            // forwarder (no loopback proxy bypass); let exactly
+            // that port dial locally once a route is allowed.
+            // Blocked mode still refuses it (forwarder module docs).
+            forwarder.allow_loopback_port(leak_port);
             let mut machine = RouteMachine::default();
             machine.apply(Event::BeginConnect);
             #[cfg(target_os = "windows")]
@@ -7684,8 +7964,20 @@ pub fn run() {
             let mut shell = WebviewBuilder::new("shell", WebviewUrl::App("index.html".into()));
             #[cfg(target_os = "windows")]
             {
-                if let Ok(proxy_url) = Url::parse(&forwarder.proxy_url()) {
-                    shell = shell.proxy_url(proxy_url);
+                // Fail closed like every other webview: a shell
+                // without the shared proxy/args would also break
+                // the WebView2 environment match (0x8007139F).
+                match validated_forwarder_proxy_url(&forwarder.proxy_url()) {
+                    Ok(proxy_url) => shell = shell.proxy_url(proxy_url),
+                    Err(e) => {
+                        diag::write_startup_error(
+                            &diag_dir,
+                            env!("CARGO_PKG_VERSION"),
+                            "route forwarder",
+                            &e,
+                        );
+                        return Err(e.into());
+                    }
                 }
                 shell = shell.additional_browser_args(&browser_args);
             }

@@ -108,7 +108,13 @@ class IsolationTest {
         assertTrue(script.contains("'camera', 'microphone'"))
         assertTrue(script.contains("state: 'prompt'"))
         assertTrue(script.contains("'geolocation', 'notifications'"))
-        assertTrue(script.contains("window.RTCPeerConnection = BlockedRTC"))
+        // RTC is locked with defineProperty (non-writable,
+        // non-configurable), not merely assigned: a writable own
+        // property could be deleted by the page to recover the
+        // native constructor.
+        assertTrue(script.contains("Object.defineProperty(window, name"))
+        assertTrue(script.contains("writable: false, configurable: false"))
+        assertTrue(script.contains("'webkitRTCPeerConnection'"))
     }
 
     @Test

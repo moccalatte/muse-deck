@@ -968,6 +968,42 @@ pub fn init_script(eff: &EffectiveIsolation) -> String {
       window.webkitRTCPeerConnection = BlockedRTC;
     }}
   }} catch (e) {{}}
+
+  // --- Proxy-bypass transports: WebTransport opens a direct
+  // QUIC/UDP connection that WKWebView does not send through the
+  // data store's proxyConfigurations (and WebKitGTK's proxy is
+  // TCP-only), so the destination would see the real IP even with
+  // the VPN connected. muse.ai does not need it; block it
+  // unconditionally, unlike WebRTC there is no user opt-in that
+  // could make it routed. DNS-prefetch hints likewise resolve
+  // through the system resolver around the proxy on macOS, so
+  // strip those link hints as they appear (preconnect is kept:
+  // it connects through the proxy like any other request).
+  try {{
+    function BlockedWebTransport() {{
+      throw new DOMException('WebTransport is blocked by Muse Deck privacy isolation', 'NotAllowedError');
+    }}
+    if (window.WebTransport) window.WebTransport = BlockedWebTransport;
+  }} catch (e) {{}}
+  try {{
+    var stripDnsPrefetch = function (root) {{
+      if (!root || !root.querySelectorAll) return;
+      var links = root.querySelectorAll('link[rel~="dns-prefetch"]');
+      for (var i = 0; i < links.length; i++) links[i].remove();
+    }};
+    stripDnsPrefetch(document);
+    new MutationObserver(function (mutations) {{
+      for (var i = 0; i < mutations.length; i++) {{
+        var added = mutations[i].addedNodes;
+        for (var j = 0; j < added.length; j++) {{
+          var node = added[j];
+          if (node.tagName === 'LINK' && node.relList &&
+              node.relList.contains('dns-prefetch')) node.remove();
+          else stripDnsPrefetch(node);
+        }}
+      }}
+    }}).observe(document.documentElement, {{ childList: true, subtree: true }});
+  }} catch (e) {{}}
 }})();"#,
         config = config_json(eff)
     )
@@ -1167,6 +1203,10 @@ mod tests {
         assert!(script.contains("toDateString"));
         assert!(script.contains("toTimeString"));
         assert!(script.contains("RTCPeerConnection"));
+        // Proxy-bypass transports stay blocked/stripped on
+        // macOS/Linux, where no browser arg can disable them.
+        assert!(script.contains("BlockedWebTransport"));
+        assert!(script.contains("dns-prefetch"));
         assert!(script.contains("geolocation"));
         assert!(script.contains("location.reload()"));
         // No system timezone name is embedded when spoofing.
