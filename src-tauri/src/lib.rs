@@ -1,6 +1,7 @@
 mod altroute;
 mod autoapprove;
 mod autofill;
+mod autoinvite;
 mod backup;
 mod cookie;
 mod diag;
@@ -233,6 +234,24 @@ struct AppState {
     /// after a restart an old notification click just focuses the app.
     room_notification_targets: Mutex<std::collections::HashMap<u64, String>>,
     room_notification_seq: AtomicU64,
+    /// In-flight auto-invite page probes/sends, keyed by the
+    /// one-shot nonce embedded in the eval'd script. The value
+    /// binds the nonce to its account: a signal arriving from a
+    /// different account's webview never resolves it. Memory
+    /// only; entries are removed on signal or timeout.
+    auto_invite_pending: Mutex<
+        std::collections::HashMap<
+            String,
+            (
+                String,
+                tokio::sync::oneshot::Sender<autoinvite::PageOutcome>,
+            ),
+        >,
+    >,
+    /// Accounts with an auto-invite currently running. A second
+    /// request for the same account (double-click, overlapping
+    /// batch) fails as `busy` instead of double-sending.
+    auto_invite_busy: Mutex<std::collections::HashSet<String>>,
     /// Identical Windows browser args for every webview, built once
     /// at startup (includes --accept-lang from isolation settings).
     #[cfg(target_os = "windows")]
@@ -1456,6 +1475,20 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
                 }
                 return false;
             }
+            // Auto-invite outcome signal from the probe/send script
+            // Rust eval'd into this account's page. Same binding as
+            // the radar: muse.ai hosts only, account from this
+            // closure, nonce must match a pending request for this
+            // account, navigation always denied. The signal carries
+            // only nonce + outcome code, never invite material.
+            if autoinvite::is_signal(url) {
+                if radar::signal_host_allowed(url, test_home_active()) {
+                    if let Some((nonce, outcome)) = autoinvite::parse_signal(url) {
+                        resolve_auto_invite_signal(&app_nav, &nav_account_id, &nonce, outcome);
+                    }
+                }
+                return false;
+            }
             // External-link signal from the init script: open in the
             // system browser, never navigate the account page away.
             // Same host binding as radar/auto-approve: a foreign
@@ -1594,7 +1627,10 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
             .initialization_script(popup_init)
             .window_features(features)
             .on_navigation(move |url| {
-                if radar::is_signal(url) || autoapprove::is_signal(url) {
+                if radar::is_signal(url)
+                    || autoapprove::is_signal(url)
+                    || autoinvite::is_signal(url)
+                {
                     return false;
                 }
                 if extlink::is_signal(url) {
@@ -5776,6 +5812,327 @@ async fn broadcast_to_account(
         .map_err(|e| format!("Could not deliver: {e}"))
 }
 
+/// Resolve one auto-invite page signal. The nonce must be
+/// pending for this exact account (bound by the webview closure
+/// in `create_account_webview`); anything else is ignored, so a
+/// page cannot forge another account's outcome.
+fn resolve_auto_invite_signal(
+    app: &AppHandle,
+    account_id: &str,
+    nonce: &str,
+    outcome: autoinvite::PageOutcome,
+) {
+    let state = app.state::<AppState>();
+    let sender = {
+        let mut pending = state.auto_invite_pending.lock().unwrap();
+        match pending.get(nonce) {
+            Some((bound_account, _)) if bound_account == account_id => {
+                pending.remove(nonce).map(|(_, sender)| sender)
+            }
+            _ => None,
+        }
+    };
+    if let Some(sender) = sender {
+        let _ = sender.send(outcome);
+    }
+}
+
+/// Gates that must all be open before an auto-invite may probe,
+/// navigate, or send: the account exists and is On (sleeping
+/// accounts are never woken for this), the app is unlocked, and
+/// route traffic is allowed (fail-closed). Returns the account
+/// clone, or the failure code for the per-account result.
+/// Re-checked at every step: an account can sleep, the app can
+/// lock, and the route can drop mid-flight.
+fn auto_invite_gate(app: &AppHandle, account_id: &str) -> Result<Account, &'static str> {
+    let state = app.state::<AppState>();
+    let account = {
+        let store = state.store.lock().unwrap();
+        store
+            .state
+            .accounts
+            .iter()
+            .find(|a| a.id == account_id)
+            .cloned()
+    }
+    .ok_or("account-gone")?;
+    if account.sleeping {
+        return Err("account-sleeping");
+    }
+    if *state.locked.lock().unwrap() {
+        return Err("app-locked");
+    }
+    if !state.machine.lock().unwrap().traffic_allowed() {
+        return Err("route-blocked");
+    }
+    Ok(account)
+}
+
+/// Eval one auto-invite script (built from a fresh nonce) into
+/// the account's webview and await its signal outcome. Eval
+/// success alone proves nothing; only the page's own report
+/// counts, and a timeout removes the pending entry so a late
+/// signal cannot resolve a later request.
+async fn auto_invite_eval(
+    app: &AppHandle,
+    account_id: &str,
+    build: impl FnOnce(&str) -> String,
+    timeout: std::time::Duration,
+) -> Result<autoinvite::PageOutcome, &'static str> {
+    let webview = app
+        .get_webview(&account_label(account_id))
+        .ok_or("webview-not-ready")?;
+    let nonce = uuid::Uuid::new_v4().to_string();
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    {
+        let state = app.state::<AppState>();
+        state
+            .auto_invite_pending
+            .lock()
+            .unwrap()
+            .insert(nonce.clone(), (account_id.to_string(), sender));
+    }
+    if webview.eval(build(&nonce)).is_err() {
+        let state = app.state::<AppState>();
+        state.auto_invite_pending.lock().unwrap().remove(&nonce);
+        return Err("page-not-responding");
+    }
+    match tokio::time::timeout(timeout, receiver).await {
+        Ok(Ok(outcome)) => Ok(outcome),
+        _ => {
+            let state = app.state::<AppState>();
+            state.auto_invite_pending.lock().unwrap().remove(&nonce);
+            Err("page-not-responding")
+        }
+    }
+}
+
+/// One auto-invite, end to end. Every failure is a per-account
+/// result with a machine code; the invite text is never logged
+/// or echoed. See autoinvite.rs for the safety shape.
+async fn auto_invite_inner(
+    app: &AppHandle,
+    target: &autoinvite::AutoInviteTarget,
+) -> autoinvite::AutoInviteResult {
+    use autoinvite::PageOutcome;
+    let account_id = target.account_id.as_str();
+    let fail = |code: &str| autoinvite::AutoInviteResult::fail(account_id, code);
+
+    if autoinvite::validate_invite_text(&target.text).is_err() {
+        return fail("invalid-invite");
+    }
+    let account = match auto_invite_gate(app, account_id) {
+        Ok(account) => account,
+        Err(code) => return fail(code),
+    };
+    // Awake accounts keep a permanent webview; create it if this
+    // is somehow the first touch. Sleeping was refused above, so
+    // this never resurrects a slept account.
+    if create_account_webview(app, &account).is_err() {
+        return fail("webview-not-ready");
+    }
+    let Some(webview) = app.get_webview(&account_label(account_id)) else {
+        return fail("webview-not-ready");
+    };
+    let Ok(current) = webview.url() else {
+        return fail("page-not-responding");
+    };
+    if looks_like_sign_in_url(current.as_str()) {
+        return fail("needs-sign-in");
+    }
+    if !is_account_page_url(&current) {
+        return fail("wrong-page");
+    }
+
+    // Probe the page the user left this account on BEFORE any
+    // navigation: an unsent draft there must neither be
+    // overwritten nor navigated away from. No-composer (settings
+    // page) falls through to the main-chat navigation + probe
+    // loop below, but a probe that never answers must NOT: the
+    // unread page may hold a draft, and navigating away from it
+    // could lose it. Fail honestly instead.
+    match auto_invite_eval(
+        app,
+        account_id,
+        |nonce| autoinvite::probe_script(nonce, &target.text),
+        std::time::Duration::from_secs(3),
+    )
+    .await
+    {
+        Ok(PageOutcome::HasDraft) => return fail("has-draft"),
+        Ok(PageOutcome::Busy) => return fail("busy"),
+        Ok(_) => {}
+        Err(_) => return fail("page-not-responding"),
+    }
+
+    // Navigate to the main chat if we are not already there.
+    // Home redirects to the main chat; the settled URL is
+    // /thread/main. Poll for it (redirects + SPA boot), with the
+    // gates re-checked while waiting.
+    let current = webview.url().unwrap_or(current);
+    if !autoinvite::is_main_chat_url(&current, test_home_active()) {
+        if let Err(code) = auto_invite_gate(app, account_id) {
+            return fail(code);
+        }
+        let Ok(home) = Url::parse(&home_url()) else {
+            return fail("navigation-failed");
+        };
+        if webview.navigate(home).is_err() {
+            return fail("navigation-failed");
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            if let Err(code) = auto_invite_gate(app, account_id) {
+                return fail(code);
+            }
+            if let Ok(url) = webview.url() {
+                if looks_like_sign_in_url(url.as_str()) {
+                    return fail("needs-sign-in");
+                }
+                if autoinvite::is_main_chat_url(&url, test_home_active()) {
+                    break;
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                return fail("navigation-failed");
+            }
+        }
+    }
+
+    // Probe the main chat until its composer is ready. The SPA
+    // may lag the URL, so no-composer / probe timeout retry for
+    // a bounded window; a draft fails immediately.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+    let mut last_was_no_composer;
+    loop {
+        if let Err(code) = auto_invite_gate(app, account_id) {
+            return fail(code);
+        }
+        match auto_invite_eval(
+            app,
+            account_id,
+            |nonce| autoinvite::probe_script(nonce, &target.text),
+            std::time::Duration::from_millis(2500),
+        )
+        .await
+        {
+            Ok(PageOutcome::Ready) => break,
+            Ok(PageOutcome::HasDraft) => return fail("has-draft"),
+            Ok(PageOutcome::Busy) => return fail("busy"),
+            Ok(PageOutcome::NoComposer) => last_was_no_composer = true,
+            Ok(_) => last_was_no_composer = false,
+            Err(_) => last_was_no_composer = false,
+        }
+        if std::time::Instant::now() >= deadline {
+            return fail(if last_was_no_composer {
+                "no-composer"
+            } else {
+                "page-not-responding"
+            });
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    }
+
+    // Final gate check immediately before the send eval, then
+    // let the page fill, click, and verify (it re-checks the
+    // draft itself at fill and click time).
+    if let Err(code) = auto_invite_gate(app, account_id) {
+        return fail(code);
+    }
+    match auto_invite_eval(
+        app,
+        account_id,
+        |nonce| autoinvite::send_script(nonce, &target.text),
+        std::time::Duration::from_secs(12),
+    )
+    .await
+    {
+        Ok(PageOutcome::Sent) => {
+            // The composer cleared, but if the route dropped
+            // between click and verification the message may not
+            // have reached the server. Downgrade to honest
+            // not-verified rather than claim a send we cannot
+            // stand behind.
+            let state = app.state::<AppState>();
+            if state.machine.lock().unwrap().traffic_allowed() && !*state.locked.lock().unwrap() {
+                autoinvite::AutoInviteResult::sent(account_id)
+            } else {
+                fail("not-verified")
+            }
+        }
+        Ok(outcome) => fail(outcome.code()),
+        // Timeout: the click may or may not have happened. Never
+        // claim sent, and the shell must not auto-retry (that
+        // could double-send the invite).
+        Err(_) => fail("not-verified"),
+    }
+}
+
+/// Send app-made room invites into the main chat of each listed
+/// account, one at a time, returning one honest result per
+/// target in input order. Only On accounts are touched (never
+/// woken), only exact app-made setup text is accepted, drafts
+/// are never overwritten, and a blocked route fails closed.
+/// A repeated account in one batch, or an account already
+/// receiving an invite, fails that entry instead of
+/// double-sending.
+#[tauri::command]
+async fn auto_invite_to_accounts(
+    app: AppHandle,
+    targets: Vec<autoinvite::AutoInviteTarget>,
+) -> Result<Vec<autoinvite::AutoInviteResult>, String> {
+    if targets.is_empty() {
+        return Err("No account selected for auto-invite.".to_string());
+    }
+    if targets.len() > autoinvite::MAX_TARGETS {
+        return Err("Too many accounts in one auto-invite batch.".to_string());
+    }
+    let mut results = Vec::with_capacity(targets.len());
+    let mut seen = std::collections::HashSet::new();
+    let mut sent_any = false;
+    for target in &targets {
+        if !seen.insert(target.account_id.clone()) {
+            results.push(autoinvite::AutoInviteResult::fail(
+                &target.account_id,
+                "duplicate-target",
+            ));
+            continue;
+        }
+        // Per-account in-flight guard across overlapping calls
+        // (double-click): the second request fails as busy.
+        let state = app.state::<AppState>();
+        let claimed = state
+            .auto_invite_busy
+            .lock()
+            .unwrap()
+            .insert(target.account_id.clone());
+        if !claimed {
+            results.push(autoinvite::AutoInviteResult::fail(
+                &target.account_id,
+                "busy",
+            ));
+            continue;
+        }
+        if sent_any {
+            // Polite rate between accounts, like broadcast.
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        sent_any = true;
+        let result = auto_invite_inner(&app, target).await;
+        {
+            let state = app.state::<AppState>();
+            state
+                .auto_invite_busy
+                .lock()
+                .unwrap()
+                .remove(&target.account_id);
+        }
+        results.push(result);
+    }
+    Ok(results)
+}
+
 #[tauri::command]
 async fn find_in_page(app: AppHandle, query: String) -> Result<(), String> {
     let active = {
@@ -7263,6 +7620,8 @@ pub fn run() {
                 new_chat_tracking: Mutex::new(None),
                 room_notification_targets: Mutex::new(std::collections::HashMap::new()),
                 room_notification_seq: AtomicU64::new(0),
+                auto_invite_pending: Mutex::new(std::collections::HashMap::new()),
+                auto_invite_busy: Mutex::new(std::collections::HashSet::new()),
                 #[cfg(target_os = "windows")]
                 browser_args: browser_args.clone(),
             });
@@ -7507,6 +7866,7 @@ pub fn run() {
             set_view_bounds,
             nav_action,
             broadcast_to_account,
+            auto_invite_to_accounts,
             find_in_page,
             ping_profile,
             set_isolation,

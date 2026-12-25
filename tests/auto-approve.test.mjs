@@ -91,7 +91,10 @@ ok("default off desktop/Android, backup forces off, warning gate");
 // denied, zero IPC (no invoke from account pages).
 assert.match(rust, /__muse-deck-approve\//);
 assert.match(lib, /autoapprove::is_signal\(url\)/);
-assert.match(lib, /radar::is_signal\(url\) \|\| autoapprove::is_signal\(url\)/);
+// Auth popup denies every signal channel (radar, auto-approve,
+// auto-invite) — multi-line since the auto-invite lane joined.
+assert.match(lib,
+  /radar::is_signal\(url\)\s*\|\|\s*autoapprove::is_signal\(url\)\s*\|\|\s*autoinvite::is_signal\(url\)/);
 assert.match(mainActivity, /"MuseDeckApprove"/);
 assert.match(mainActivity, /https:\/\/\*\.muse\.ai/);
 assert.match(mainActivity, /if \(!isPopup\) \{[\s\S]{0,400}MuseDeckApprove/);

@@ -369,6 +369,43 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   roomExportDmConfirmBody: { en: "“{name}” will also contain {count} of your private DM message(s) from this room, not just the room channel. Anyone you share the file with can read them. Download it anyway?", id: "“{name}” juga akan berisi {count} pesan DM pribadi kamu dari room ini, bukan cuma channel room. Siapa pun yang kamu beri file ini bisa membacanya. Tetap unduh?" },
   roomExportDmConfirmBtn: { en: "Download anyway", id: "Tetap unduh" },
   roomExportCancelled: { en: "Export cancelled — nothing was downloaded.", id: "Ekspor dibatalkan — tidak ada yang diunduh." },
+  roomCopyMessage: { en: "Copy", id: "Salin" },
+  roomMessageCopied: { en: "Message copied", id: "Pesan disalin" },
+  roomRailTitle: { en: "Rooms", id: "Room" },
+  roomRailNew: { en: "+ New room", id: "+ Room baru" },
+  roomRailMembers: { en: "{count} member(s)", id: "{count} member" },
+  roomRailEmpty: { en: "No rooms yet.", id: "Belum ada room." },
+  roomHeadSummary: { en: "{count} member(s)", id: "{count} member" },
+  roomHeadReady: { en: "{count} ready", id: "{count} siap balas" },
+  roomHeadPolling: { en: "{count} polling", id: "{count} polling" },
+  roomHeadOffline: { en: "{count} offline", id: "{count} offline" },
+  roomPanelToggle: { en: "Members & tasks", id: "Member & tugas" },
+  roomPanelClose: { en: "Close panel", id: "Tutup panel" },
+  roomStripMode: { en: "Mode: {mode}", id: "Mode: {mode}" },
+  roomStripTasks: { en: "{count} open task(s)", id: "{count} tugas terbuka" },
+  roomStripClosed: { en: "Room closed", id: "Room ditutup" },
+  roomTargetLabel: { en: "Send to", id: "Kirim ke" },
+  roomTargetRoom: { en: "Room", id: "Room" },
+  roomTargetDm: { en: "DM {name}", id: "DM {name}" },
+  roomTargetMention: { en: "@{name} in room", id: "@{name} di room" },
+  roomTargetNoDm: { en: "DM {name} (DM off)", id: "DM {name} (DM mati)" },
+  roomMentionAll: { en: "everyone in the room", id: "semua di room" },
+  roomMentionHint: { en: "↑↓ choose · Enter mention · Esc close", id: "↑↓ pilih · Enter sebut · Esc tutup" },
+  roomCreateModalTitle: { en: "Create a room", id: "Buat room" },
+  roomCreateAccounts: { en: "Accounts to invite", id: "Akun yang diundang" },
+  roomCreateAccountsHint: { en: "Ticked accounts become members right away and get their one-paste setup (standby + backup check). Unticked accounts stay out.", id: "Akun yang dicentang langsung jadi member dan menerima setup satu-tempelnya (standby + cek cadangan). Yang tidak dicentang tidak ikut." },
+  roomSelectAll: { en: "Select all", id: "Pilih Semua" },
+  roomSelectNone: { en: "Clear", id: "Kosongkan" },
+  roomCreateSelected: { en: "{count} selected", id: "{count} dipilih" },
+  roomCreateSleeping: { en: "sleeping", id: "tidur" },
+  roomCreateDuplicate: { en: "same member name as above", id: "nama member sama dengan di atas" },
+  roomCreateAndInvite: { en: "Create room + invite", id: "Buat room + undang" },
+  roomAutoInviteDone: { en: "✓ Setup sent to {count} account(s). They join by themselves.", id: "✓ Setup terkirim ke {count} akun. Mereka bergabung sendiri." },
+  roomAutoInviteFallback: { en: "✓ Room created. Setup text for {count} account(s) copied — paste it into each account once.", id: "✓ Room dibuat. Teks setup untuk {count} akun disalin — tempel sekali ke tiap akun." },
+  roomAutoInvitePartial: { en: "Setup sent to {done} account(s); copied for the other {count} — paste it into those accounts once.", id: "Setup terkirim ke {done} akun; untuk {count} akun lain disalin — tempel sekali ke akun-akun itu." },
+  roomAutoInviteUnverified: { en: "{count} setup(s) may already have sent but could not be verified — check that account before pasting anything again.", id: "{count} setup mungkin sudah terkirim tapi tidak bisa diverifikasi — cek akun itu dulu sebelum menempel apa pun lagi." },
+  roomCreateNoAccounts: { en: "No accounts yet — add an account first, or create the room empty and invite later.", id: "Belum ada akun — tambah akun dulu, atau buat room kosong dan undang nanti." },
+  roomSeatFailed: { en: "✗ {count} account(s) could not be added as members. Tick them again in Members → Agents from my accounts.", id: "✗ {count} akun gagal ditambahkan sebagai member. Centang lagi di Member → Agen dari akun saya." },
   roomWorking: { en: "Working…", id: "Memproses…" },
   roomConfirmCloseTitle: { en: "Close this room?", id: "Tutup room ini?" },
   roomConfirmCloseBody: { en: "Nobody will be able to post or change tasks until you reopen it. Messages and tasks stay readable, and reopening is one tap.", id: "Tidak ada yang bisa posting atau mengubah tugas sampai kamu membukanya lagi. Pesan dan tugas tetap bisa dibaca, dan membukanya lagi cuma satu ketuk." },
@@ -684,6 +721,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   errTooMany: { en: "Too many tries in a row. Wait a moment, then try again.", id: "Terlalu banyak percobaan beruntun. Tunggu sebentar, lalu coba lagi." },
   errCouldNot: { en: "That did not work. Try again in a moment.", id: "Itu tidak berhasil. Coba lagi sebentar lagi." },
   errDownload: { en: "The download did not finish. Check your connection, then try again.", id: "Unduhannya tidak selesai. Cek koneksimu, lalu coba lagi." },
+  errWgConfInvalid: { en: "That config is not a valid WireGuard .conf. Download a WireGuard config (not OpenVPN or another format) for the location you want from your VPN provider, then import that unmodified .conf file.", id: "Config itu bukan file WireGuard .conf yang valid. Unduh config WireGuard (bukan OpenVPN atau format lain) untuk lokasi yang kamu mau dari provider VPN-mu, lalu impor file .conf itu apa adanya." },
+  errWgConfDuplicate: { en: "That exact config is already imported as “{name}”. Select that profile instead of importing it again.", id: "Config yang persis sama sudah terimpor sebagai “{name}”. Pilih profil itu saja, tidak perlu impor lagi." },
   // Plain sentences for backend snapshot messages / warnings /
   // toast events (plainBackendText): the backend sends English,
   // sometimes with a path or raw detail attached; these keep the
@@ -1829,6 +1868,23 @@ function stripTechnicalTail(text: string): string {
   return out.trim();
 }
 
+/** WireGuard .conf parser errors (wgconf.rs) and the import
+ *  duplicate refusal. Anchored to the parser's exact sentence
+ *  shapes so no other backend/server error can ride this path.
+ *  These must be claimed before the strong patterns below: a
+ *  duplicate/invalid DNS key otherwise matches the network
+ *  pattern and tells the user to check their connection, and
+ *  most shapes flatten to a bare "Something went wrong" — the
+ *  user who picked the wrong file (OpenVPN, another provider's
+ *  export) never learns the config itself is the problem. The
+ *  parser never embeds key values, so the specific English
+ *  sentence is safe to keep for an English UI; an Indonesian UI
+ *  gets the plain actionable equivalent instead of raw English. */
+const WGCONF_ERROR =
+  /^(The config (file is (empty|too large)|must have exactly one)|Section \[.+\] is not recognized|Line \d+ is not a "Key = value"|".+" is rejected for safety|Key ".+" (appears twice|in \[(Interface|Peer)\] is not recognized)|\[(Interface|Peer)\] has no|(PrivateKey|PublicKey|PresharedKey) is not valid|(Address|AllowedIPs) (".+" (is not a valid IP\/CIDR address|has a non-numeric prefix)|is empty)|That file is too large to be a WireGuard \.conf|DNS ".+" is not valid|MTU must be a number|Endpoint (must look like|host ".+" is not valid|port is (not a number|outside))|IPv6 endpoint must look like|The IPv6 address in Endpoint is not valid|PersistentKeepalive must be a number)/;
+const WGCONF_DUPLICATE =
+  /^This exact config (?:is already imported as|already belongs to) “([^”\n]{1,80})”\./;
+
 export function plainErrorText(error: unknown): string {
   const raw = (typeof error === "string"
     ? error
@@ -1843,6 +1899,13 @@ export function plainErrorText(error: unknown): string {
   const waitDelay = raw.match(
     /too many wrong attempts[^0-9]*(\d+)\s*s\b/i);
   if (waitDelay) return t("lockWaitDelay", { seconds: waitDelay[1] });
+  const wgDuplicate = raw.match(WGCONF_DUPLICATE);
+  if (wgDuplicate) return t("errWgConfDuplicate", { name: wgDuplicate[1] });
+  if (WGCONF_ERROR.test(raw)) {
+    return current === "en" && raw.length <= 240 && !raw.includes("\n")
+      ? raw
+      : t("errWgConfInvalid");
+  }
   // Strong patterns first: a shell template whose {error}/{name}
   // slot was filled with a raw server sentence ("Undo failed:
   // room is closed", "Gagal membuat link untuk X: no token

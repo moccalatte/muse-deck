@@ -35,8 +35,8 @@ const rebuild = main.slice(
   main.indexOf("fun rebuildUiPreservingWebViews"),
   main.indexOf("private var lastNightMode"),
 );
-assert.match(rebuild, /activeRoomPage\?\.reattachTo\(it\)/);
-assert.match(main, /fun reattachTo\(newFrame: FrameLayout\)/);
+assert.match(rebuild, /activeRoomPage\?\.reattachTo\(it, force = true\)/);
+assert.match(main, /fun reattachTo\(newFrame: FrameLayout, force: Boolean = false\)/);
 ok("rebuild-UI reattaches RoomPage instead of orphaning it");
 
 // 2. Stale refresh drops before any state mutation; navigation
@@ -120,13 +120,19 @@ assert.deepEqual(
 ok("Date getters report spoofed zone under Asia/Jakarta system TZ");
 
 // 6. Broadcast refuses to overwrite an unsent composer draft.
+// The guarded inject script lives in RoomHubUi.kt now (shared
+// with auto-invite); broadcast must use it, not an inline copy.
 const broadcast = main.slice(
   main.indexOf("private fun broadcast()"),
-  main.indexOf("// ---------------- detail screen"),
+  main.indexOf("private fun injectInviteIntoAccount"),
 );
+const hub = read(
+  "android/app/src/main/java/com/musedeck/app/RoomHubUi.kt",
+);
+assert.match(broadcast, /composerInjectScript\(text\)/);
 assert.ok(
-  broadcast.indexOf("return 'has-draft'") <
-    broadcast.indexOf("execCommand('selectAll'"),
+  hub.indexOf("return 'has-draft'") <
+    hub.indexOf("execCommand('selectAll'"),
   "draft check runs before selectAll",
 );
 assert.match(broadcast, /contains\("has-draft"\)/);

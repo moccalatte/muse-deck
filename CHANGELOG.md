@@ -5,6 +5,23 @@ All notable changes to Muse Deck. Release downloads and checksums are on
 
 ## Unreleased
 
+- **Room hub refresh + auto-invite (desktop + Android)**: roomy
+  per-agent accent bubbles with Copy, a permanent room rail /
+  drawer with unread + member badges, a slim stacked-avatar
+  header with an honest status strip, and members/tasks behind
+  one panel button. The composer gains a target dropdown
+  (Room / DM / @mention, honouring DM permissions) and
+  @mention autocomplete. Creating a room now offers an account
+  checklist (Select all / Clear): ticked accounts become
+  members and their one-paste setup text is sent automatically
+  into each account's own main chat — only when the account is
+  On, the route is proven, and its chat box holds no unsent
+  draft (drafts are never overwritten). A send counts only
+  when verified in the page; anything unverified is said so
+  plainly and never retried blindly, and other failures fall
+  back to copying the setup text for one manual paste. No
+  `schema.sql` change — no re-Run needed for this.
+
 - **Android Room tab**: the bottom bar's Files entry is now
   Room & broadcast (📣 Room), a full-height tab above the bar;
   downloads moved to Settings > Downloads & folder (with a

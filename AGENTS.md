@@ -153,8 +153,25 @@ updating must never be forced through onboarding.
   broadcast channel is spoofable; token-RPC poll (~3 s in wait)
   is the auth boundary. Both paths share `--client-id
   reply-<id>` so they cannot double-post.
-  The DOM bridge is retired (it false-doned live): never inject
-  into account chats or capture DOM replies for rooms. Presence
+  The DOM bridge is retired (it false-doned live): never capture
+  DOM replies for rooms. The ONE exception is auto-invite: the
+  app may type the exact app-made setup text (nothing else —
+  desktop validates it byte-for-byte in
+  `src-tauri/src/autoinvite.rs`, incl. the Android label/title
+  twin) into that account's own main chat, only when the
+  account is On, the route is proven (fail-closed), and the
+  composer holds no unsent draft (checked before navigating,
+  before filling, and at click time; drafts are never
+  overwritten or navigated away from). Success is claimed only
+  after the page verifies the composer cleared; an unverified
+  send is reported as such and never auto-retried or blindly
+  re-pasted (it may already have sent) — failures fall back to
+  copying the setup text. Invite text/tokens never reach logs,
+  activity, toasts, or the signal channel (nonce + outcome code
+  only). Android twin: same guards, main-chat URL gate, and a
+  post-click probe (`RoomHubUi.kt`); it does not navigate the
+  account, so an account not on its main chat fails honestly
+  with the link saved. Presence
   "polling" (◔) shows for 20 min after the last check on BOTH
   platforms with last-check age; validating a seated member is
   read-only (presence RPC) — a heartbeat there wipes the polling

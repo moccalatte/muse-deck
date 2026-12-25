@@ -3440,6 +3440,14 @@ class MainActivity : AppCompatActivity() {
         private var panelHidden: Boolean =
             prefs.getBoolean("room_panel_hidden", false)
         private var joinAdvancedOpen: Boolean = false
+        // Accounts ticked in the create-room dialog: after the
+        // room exists each becomes a member and its setup text
+        // is auto-invited into that account's chat (draft-empty
+        // only, honest per-account result). Snapshot at tap time.
+        private var createAccountIds: List<String> = emptyList()
+        // Mention picker re-entrancy: applying a mention rewrites
+        // the composer, which must not re-open the picker.
+        private var applyingMention: Boolean = false
 
         // Live field/box refs for the current render.
         private var urlField: EditText? = null
@@ -3458,6 +3466,7 @@ class MainActivity : AppCompatActivity() {
         private var myNameField: EditText? = null
         private var statusView: TextView? = null
         private var headerBox: LinearLayout? = null
+        private var mentionBox: LinearLayout? = null
         private var messagesBox: LinearLayout? = null
         private var membersBox: LinearLayout? = null
         private var tasksBox: LinearLayout? = null
@@ -3846,6 +3855,111 @@ class MainActivity : AppCompatActivity() {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = dp(8) }
+            }
+
+        /** Stable per-agent accent colour (bubble + avatar). */
+        private fun agentAccentColor(name: String): Int =
+            Color.parseColor(agentAccentHex(name))
+
+        /**
+         * Roomy message bubble: accent stripe in the sender's
+         * colour, generous padding, body column returned so
+         * media/side-chat cards ride inside the same bubble.
+         */
+        private fun roomBubble(
+            from: String,
+            mine: Boolean
+        ): Pair<FrameLayout, LinearLayout> {
+            val column = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = dp(14) }
+            }
+            val bubble = FrameLayout(this@MainActivity).apply {
+                background = roundedBg(
+                    if (mine) {
+                        Color.argb(
+                            36, Color.red(agentAccentColor(from)),
+                            Color.green(agentAccentColor(from)),
+                            Color.blue(agentAccentColor(from))
+                        )
+                    } else {
+                        card
+                    },
+                    16
+                )
+                setPadding(dp(12), dp(10), dp(14), dp(12))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(10) }
+                addView(View(this@MainActivity).apply {
+                    background = roundedBg(agentAccentColor(from), 3)
+                    layoutParams = FrameLayout.LayoutParams(
+                        dp(4), ViewGroup.LayoutParams.MATCH_PARENT,
+                        Gravity.START
+                    )
+                })
+                addView(column)
+            }
+            return bubble to column
+        }
+
+        /**
+         * Overlapping avatar stack for the slim header: initial
+         * discs in each member's accent colour, capped with a
+         * "+n" disc. Presence stays in the status strip text
+         * and each disc's content description — never colour
+         * alone.
+         */
+        private fun avatarStack(
+            names: List<Pair<String, MemberPresence>>
+        ): LinearLayout {
+            val row = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            val shown = names.take(6)
+            shown.forEachIndexed { index, (name, presence) ->
+                row.addView(TextView(this@MainActivity).apply {
+                    text = name.take(1).uppercase()
+                    textSize = 13f
+                    setTextColor(Color.WHITE)
+                    setTypeface(typeface, Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                    background = roundedBg(agentAccentColor(name), 16)
+                    contentDescription =
+                        "$name ${memberPresenceMark(presence)}"
+                    layoutParams = LinearLayout.LayoutParams(
+                        dp(32), dp(32)
+                    ).apply {
+                        if (index > 0) marginStart = -dp(10)
+                    }
+                })
+            }
+            if (names.size > shown.size) {
+                row.addView(TextView(this@MainActivity).apply {
+                    text = String.format(
+                        Locale.US, "+%d",
+                        names.size - shown.size
+                    )
+                    textSize = 12f
+                    setTextColor(ink)
+                    gravity = Gravity.CENTER
+                    background = roundedBg(fillControl, 16)
+                    layoutParams = LinearLayout.LayoutParams(
+                        dp(32), dp(32)
+                    ).apply { marginStart = -dp(10) }
+                })
+            }
+            return row
+        }
+
+        /** One small status line; never wraps into a paragraph. */
+        private fun statusStrip(text: String): TextView =
+            wrapLabel(text, size = 12f).apply {
+                setPadding(dp(4), dp(2), dp(4), dp(2))
             }
 
         private fun modeLabel(mode: String): String = when (mode) {
@@ -4880,7 +4994,7 @@ class MainActivity : AppCompatActivity() {
             messageField = null; addMemberField = null
             taskTitleField = null; taskAssigneeField = null
             designatedField = null; myNameField = null
-            headerBox = null; messagesBox = null
+            headerBox = null; messagesBox = null; mentionBox = null
             mediaProgressView = null
             membersBox = null; tasksBox = null
             content.removeAllViews()
@@ -5008,6 +5122,7 @@ class MainActivity : AppCompatActivity() {
                 )
             )
             content.addView(statusBanner())
+            renderRoomDrawer(currentSlug = null)
 
             val needsSetup = sharedUrl.isEmpty() || sharedAnon.isEmpty()
             if (needsSetup) {
@@ -5026,6 +5141,63 @@ class MainActivity : AppCompatActivity() {
             content.addView(fullButton(s("Tutup", "Close")) {
                 showTab(DeckTab.CHAT)
             })
+        }
+
+        /**
+         * Permanent room drawer: a compact chip row of every
+         * saved room with its unread badge, shown on the list
+         * AND inside an open room so switching rooms never
+         * needs a trip back. The open room is marked, not
+         * hidden; tapping another room opens it (drafts are
+         * captured by openRoom first).
+         */
+        private fun renderRoomDrawer(currentSlug: String?) {
+            if (rooms.isEmpty()) return
+            content.addView(
+                wrapLabel(
+                    s("Room kamu", "Your rooms"),
+                    size = 12f, bold = true, color = inkSecondary
+                )
+            )
+            val row = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            for (room in rooms.sortedByDescending { it.lastOpenedMs }) {
+                val unread = RoomNotifyEngine.unreadFor(
+                    this@MainActivity, room.slug
+                )
+                val badge = if (unread > 0) {
+                    " 🔴${roomNotifyBadgeText(unread)}"
+                } else {
+                    ""
+                }
+                val mark = if (room.slug == currentSlug) "✓ " else ""
+                row.addView(
+                    smallButton(mark + room.displayTitle() + badge) {
+                        if (room.slug != currentSlug) openRoom(room)
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { marginEnd = dp(6) }
+                        contentDescription = room.displayTitle() +
+                            if (unread > 0) {
+                                s(
+                                    ", ${roomNotifyBadgeText(unread)} pesan belum dibaca",
+                                    ", ${roomNotifyBadgeText(unread)} unread messages"
+                                )
+                            } else {
+                                ""
+                            }
+                    }
+                )
+            }
+            content.addView(
+                HorizontalScrollView(this@MainActivity).apply {
+                    isHorizontalScrollBarEnabled = false
+                    addView(row)
+                }
+            )
         }
 
         private fun renderRoomsSection() {
@@ -5147,59 +5319,170 @@ class MainActivity : AppCompatActivity() {
             content.addView(
                 wrapLabel(
                     s(
-                        "Kamu jadi pemilik room. Sesudah room dibuat, tambahkan anggota/bot dari dalam room dan bagikan link undangannya.",
-                        "You become the room owner. After creating it, add members/bots from inside the room and share their invite links."
+                        "Kamu jadi pemilik room. Centang akun yang ikut: sesudah room dibuat, tiap akun tercentang jadi anggota dan teks setup-nya dikirim otomatis ke chat akun itu — hanya bila kotak chatnya kosong. Bila gagal, alasannya ditampilkan apa adanya dan link-nya tetap tersimpan.",
+                        "You become the room owner. Tick the accounts that join: after the room is created, each ticked account becomes a member and its setup text is sent automatically into that account's chat — only when its chat box is empty. Failures are shown honestly and the link stays saved."
                     )
                 )
             )
             content.addView(
-                wrapLabel(
-                    s("Judul room", "Room title"),
-                    bold = true, color = ink
-                )
+                fullButton(
+                    s("＋ Buat room baru…", "＋ Create a new room…"),
+                    primary = true
+                ) { createRoomDialog() }
             )
-            createTitleField = field(
+        }
+
+        /**
+         * Create-room dialog: title, your name, relay mode, and
+         * the account checklist (Pilih Semua / Kosongkan) that
+         * drives auto-invite. Nothing is created until the
+         * positive button; cancelling changes nothing.
+         */
+        private fun createRoomDialog() {
+            captureDrafts()
+            val box = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(20), dp(8), dp(20), dp(8))
+            }
+            fun dialogLabel(text: String) {
+                box.addView(wrapLabel(text, bold = true, color = ink))
+            }
+            dialogLabel(s("Judul room", "Room title"))
+            val titleField = field(
                 s(
-                    "Contoh: Tim proyek, Keluarga, Bot saya",
-                    "Example: Project team, Family, My bots"
+                    "Contoh: Tim proyek, Bot saya",
+                    "Example: Project team, My bots"
                 ),
                 createTitle,
                 android.text.InputType.TYPE_CLASS_TEXT or
                     android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             )
-            content.addView(createTitleField)
-            content.addView(
-                wrapLabel(
-                    s("Nama kamu di room ini", "Your name in this room"),
-                    bold = true, color = ink
-                )
+            box.addView(titleField)
+            dialogLabel(
+                s("Nama kamu di room ini", "Your name in this room")
             )
-            createNameField = field(
+            val nameField = field(
                 s("Nama bebas, contoh: Budi", "Any name, e.g. Budi"),
                 createName,
                 android.text.InputType.TYPE_CLASS_TEXT or
                     android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             )
-            content.addView(createNameField)
-            content.addView(
-                wrapLabel(
-                    s(
-                        "Cara kirim pesan (mode estafet)",
-                        "How sending works (relay mode)"
-                    ),
-                    bold = true, color = ink
+            box.addView(nameField)
+            dialogLabel(
+                s(
+                    "Cara kirim pesan (mode estafet)",
+                    "How sending works (relay mode)"
                 )
             )
-            modeChips(createMode) { picked ->
-                captureDrafts()
-                createMode = picked
-                render()
+            var pickedMode = createMode
+            val modeButtons = mutableListOf<Pair<String, Button>>()
+            fun paintModes() {
+                for ((mode, button) in modeButtons) {
+                    button.text = String.format(
+                        Locale.US, "%s%s",
+                        if (mode == pickedMode) "✓ " else "",
+                        modeLabel(mode)
+                    )
+                }
             }
-            content.addView(
-                fullButton(
-                    s("Buat room", "Create room"), primary = true
-                ) { createRoom() }
+            for (mode in ROOM_MODES) {
+                val button = fullButton(modeLabel(mode)) {
+                    pickedMode = mode
+                    paintModes()
+                }
+                modeButtons.add(mode to button)
+                box.addView(button)
+            }
+            paintModes()
+            dialogLabel(
+                s(
+                    "Akun yang ikut room ini",
+                    "Accounts joining this room"
+                )
             )
+            box.addView(
+                wrapLabel(
+                    s(
+                        "Akun tercentang jadi anggota dan menerima teks setup di chat-nya (hanya bila kotak chat kosong; draft tidak pernah ditimpa). Akun tidur / tidak sedang di chat utama akan gagal terkirim — link-nya tetap tersimpan untuk disalin manual.",
+                        "Ticked accounts become members and receive the setup text in their chat (only when the chat box is empty; a draft is never overwritten). Sleeping accounts / accounts not on their main chat will fail to receive it — their link stays saved for manual copying."
+                    )
+                )
+            )
+            val checks = mutableListOf<Pair<Account, CheckBox>>()
+            if (accounts.isEmpty()) {
+                box.addView(
+                    wrapLabel(
+                        s(
+                            "Belum ada akun di HP ini — room tetap bisa dibuat, anggota ditambah nanti dari dalam room.",
+                            "No accounts on this phone yet — the room can still be created; add members later from inside it."
+                        )
+                    )
+                )
+            }
+            for (account in accounts) {
+                val check = CheckBox(this@MainActivity).apply {
+                    text = String.format(
+                        Locale.US, "%s%s", account.name,
+                        if (account.sleeping) {
+                            s(" (tidur)", " (sleeping)")
+                        } else {
+                            s(" (On)", " (On)")
+                        }
+                    )
+                    textSize = 16f
+                    setTextColor(ink)
+                    minHeight = dp(48)
+                    isChecked = account.id in createAccountIds
+                }
+                checks.add(account to check)
+                box.addView(check)
+            }
+            val bulkRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            bulkRow.addView(
+                smallButton(s("Pilih Semua", "Select all")) {
+                    for ((_, check) in checks) check.isChecked = true
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginEnd = dp(6) }
+                }
+            )
+            bulkRow.addView(
+                smallButton(s("Kosongkan", "Clear")) {
+                    for ((_, check) in checks) check.isChecked = false
+                }
+            )
+            box.addView(bulkRow)
+            val dialog = AlertDialog.Builder(this@MainActivity)
+                .setTitle(s("Buat room baru", "Create a new room"))
+                .setView(
+                    ScrollView(this@MainActivity).apply { addView(box) }
+                )
+                .setPositiveButton(s("Buat room", "Create room")) { _, _ ->
+                    createTitle = titleField.text.toString()
+                    createName = nameField.text.toString()
+                    createMode = pickedMode
+                    createAccountIds = checks
+                        .filter { it.second.isChecked }
+                        .map { it.first.id }
+                    createRoom()
+                }
+                .setNegativeButton(s("Batal", "Cancel")) { _, _ ->
+                    // Keep what was typed/ticked for next time;
+                    // cancelling creates nothing.
+                    createTitle = titleField.text.toString()
+                    createName = nameField.text.toString()
+                    createMode = pickedMode
+                    createAccountIds = checks
+                        .filter { it.second.isChecked }
+                        .map { it.first.id }
+                }
+                .create()
+            dialog.show()
+            enlargeDialog(dialog)
         }
 
         private fun renderJoinSection() {
@@ -5614,6 +5897,9 @@ class MainActivity : AppCompatActivity() {
             if (!beginBusy()) return
             setStatus(s("Membuat room…", "Creating the room…"))
             val mode = createMode
+            // Snapshot the ticked accounts now: the checklist
+            // must not change meaning while the RPC is in flight.
+            val ticked = accounts.filter { it.id in createAccountIds }
             val renamedNote = if (name != createName.trim()) {
                 s(
                     " Nama kamu disimpan sebagai \"$name\".",
@@ -5641,7 +5927,9 @@ class MainActivity : AppCompatActivity() {
                     val token = json?.optString("token").orEmpty()
                     when {
                         code in 200..299 && token.isNotEmpty() -> {
-                            endBusy()
+                            // Busy stays held while auto-invites
+                            // run; autoInviteAccounts releases it.
+                            if (ticked.isEmpty()) endBusy()
                             val room = SavedRoom(
                                 slug = slug,
                                 title = title,
@@ -5672,6 +5960,9 @@ class MainActivity : AppCompatActivity() {
                                 sharedUrl, sharedAnon, title
                             )
                             render()
+                            if (ticked.isNotEmpty()) {
+                                autoInviteAccounts(room, ticked)
+                            }
                         }
                         raw.contains("already taken") && left > 1 ->
                             attempt(left - 1)
@@ -5860,8 +6151,21 @@ class MainActivity : AppCompatActivity() {
                 broadcastResultView?.text = broadcastResult
             }
             renderResult()
-            val json = JSONObject.quote(text)
             for (account in targets) {
+                // Fail-closed covers injection too: while the
+                // route is blocked nothing is typed into any
+                // account page, and the result says so.
+                if (this@MainActivity.vpnState.blocked) {
+                    lines.add(
+                        "✗ ${account.name} — " + s(
+                            "rute VPN terblokir (fail-closed), tidak dikirim",
+                            "VPN route blocked (fail-closed), not sent"
+                        )
+                    )
+                    done++
+                    renderResult()
+                    continue
+                }
                 val web = webViews[account.id]
                 if (web == null) {
                     lines.add(
@@ -5874,24 +6178,9 @@ class MainActivity : AppCompatActivity() {
                     renderResult()
                     continue
                 }
-                web.evaluateJavascript(
-                    "(function(){var b=document.querySelector(" +
-                        "'textarea,[contenteditable=\"true\"]');" +
-                        "if(!b)return 'no-composer';" +
-                        // Never overwrite an unsent draft in the
-                        // account's composer (selectAll+insertText
-                        // used to destroy it, then auto-send).
-                        // A composer already holding exactly this
-                        // broadcast text may be re-filled/sent.
-                        "var cur=(b.value!==undefined?b.value:" +
-                        "(b.innerText||'')).trim();" +
-                        "if(cur&&cur!==$json)return 'has-draft';" +
-                        "b.focus();document.execCommand('selectAll',false,null);" +
-                        "document.execCommand('insertText',false,$json);" +
-                        "setTimeout(function(){var bs=[...document.querySelectorAll('button')];" +
-                        "var s=bs.find(x=>/send|kirim/i.test(x.getAttribute('aria-label')||''));" +
-                        "if(s)s.click();},350);return 'ok';})()"
-                ) { value ->
+                // One guarded inject pattern (draft-empty only),
+                // shared with auto-invite: see RoomHubUi.kt.
+                web.evaluateJavascript(composerInjectScript(text)) { value ->
                     if (value != null && value.contains("has-draft")) {
                         lines.add(
                             "✗ ${account.name} — " + s(
@@ -5916,18 +6205,315 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        /**
+         * Inject one setup text into an account's main chat.
+         * Honest single result line via [onLine]: ✓ only when
+         * the post-click probe proves the composer no longer
+         * holds the text. Sleeping, unopened, VPN-blocked
+         * (fail-closed: no JS runs at all), not-on-main-chat,
+         * draft-holding and composer-less accounts each get
+         * their real reason; an unproven send is reported as
+         * not-verified and never retried automatically.
+         */
+        private fun injectInviteIntoAccount(
+            account: Account,
+            setupText: String,
+            onLine: (String, Boolean) -> Unit
+        ) {
+            if (account.sleeping) {
+                onLine(
+                    "✗ ${account.name} — " + s(
+                        "akun tidur, invite tidak terkirim (link tersimpan; bangunkan akun lalu salin teks setup dari daftar anggota)",
+                        "account sleeping, invite not sent (link saved; wake the account, then copy the setup text from the member list)"
+                    ),
+                    false
+                )
+                return
+            }
+            if (this@MainActivity.vpnState.blocked) {
+                onLine(
+                    "✗ ${account.name} — " + s(
+                        "rute VPN terblokir (fail-closed), invite tidak dikirim (link tersimpan)",
+                        "VPN route blocked (fail-closed), invite not sent (link saved)"
+                    ),
+                    false
+                )
+                return
+            }
+            val web = webViews[account.id]
+            if (web == null) {
+                onLine(
+                    "✗ ${account.name} — " + s(
+                        "halaman akun belum terbuka, invite tidak terkirim (link tersimpan; buka chat akun ini lalu salin teks setup dari daftar anggota)",
+                        "account page is not open yet, invite not sent (link saved; open this account's chat, then copy the setup text from the member list)"
+                    ),
+                    false
+                )
+                return
+            }
+            if (!isMainChatUrl(web.url)) {
+                onLine(
+                    "✗ ${account.name} — " + s(
+                        "akun tidak sedang di chat utama, invite tidak dikirim (link tersimpan; buka chat utama akun ini lalu salin teks setup dari daftar anggota)",
+                        "account is not on its main chat, invite not sent (link saved; open this account's main chat, then copy the setup text from the member list)"
+                    ),
+                    false
+                )
+                return
+            }
+            // A destroyed WebView may never call back; without
+            // a timeout the invite chain (and busy) would hang.
+            var settled = false
+            fun settle(line: String, ok: Boolean) {
+                if (settled) return
+                settled = true
+                onLine(line, ok)
+            }
+            Handler(Looper.getMainLooper()).postDelayed({
+                settle(
+                    "✗ ${account.name} — " + s(
+                        "halaman akun tidak menjawab, invite belum tentu terkirim (link tersimpan; cek tab Chat akun tersebut)",
+                        "account page did not answer, the invite may not have been sent (link saved; check that account's Chat tab)"
+                    ),
+                    false
+                )
+            }, 9000L)
+            web.evaluateJavascript(
+                composerInjectScript(setupText)
+            ) { value ->
+                when {
+                    value != null && value.contains("has-draft") ->
+                        settle(
+                            "✗ ${account.name} — " + s(
+                                "kotak chat ada draft belum terkirim, invite dilewati supaya draft tidak tertimpa (link tersimpan)",
+                                "chat box holds an unsent draft, invite skipped so the draft is not overwritten (link saved)"
+                            ),
+                            false
+                        )
+                    value != null && value.contains("ok") -> {
+                        // Filled + click scheduled is not proof
+                        // of sending: probe the composer after
+                        // the click has had time to land, and
+                        // only then claim ✓. A route drop in
+                        // between downgrades to not-verified.
+                        Handler(Looper.getMainLooper()).postDelayed({
+                            if (this@MainActivity.vpnState.blocked) {
+                                settle(
+                                    "✗ ${account.name} — " + s(
+                                        "invite mungkin sudah terkirim tapi rute terputus, tidak bisa diverifikasi (cek chat utama akun tersebut sebelum menempel apa pun lagi)",
+                                        "the invite may already have sent but the route dropped, so it could not be verified (check that account's main chat before pasting anything again)"
+                                    ),
+                                    false
+                                )
+                            } else {
+                                web.evaluateJavascript(
+                                    composerSentProbeScript(setupText)
+                                ) { probe ->
+                                    when {
+                                        probe != null &&
+                                            probe.contains("not-sent") ->
+                                            settle(
+                                                "✗ ${account.name} — " + s(
+                                                    "teks setup masih di kotak chat, belum terkirim (link tersimpan; kirim manual dari chat utama akun tersebut atau salin dari daftar anggota)",
+                                                    "setup text is still in the chat box, not sent (link saved; send it manually from that account's main chat or copy it from the member list)"
+                                                ),
+                                                false
+                                            )
+                                        probe != null &&
+                                            probe.contains("sent") &&
+                                            !probe.contains("not-") ->
+                                            settle(
+                                                "✓ ${account.name} — " + s(
+                                                    "teks setup terkirim ke chat utama",
+                                                    "setup text sent to the main chat"
+                                                ),
+                                                true
+                                            )
+                                        else -> settle(
+                                            "✗ ${account.name} — " + s(
+                                                "invite mungkin sudah terkirim tapi tidak bisa diverifikasi (cek chat utama akun tersebut sebelum menempel apa pun lagi)",
+                                                "the invite may already have sent but could not be verified (check that account's main chat before pasting anything again)"
+                                            ),
+                                            false
+                                        )
+                                    }
+                                }
+                            }
+                        }, 2000L)
+                    }
+                    else -> settle(
+                        "✗ ${account.name} — " + s(
+                            "kotak chat tidak ketemu, invite tidak terkirim (link tersimpan; buka chat akun ini dulu)",
+                            "chat box not found, invite not sent (link saved; open this account's chat first)"
+                        ),
+                        false
+                    )
+                }
+            }
+        }
+
+        /**
+         * Auto-invite for the accounts ticked at create time,
+         * one at a time: create the member (agent role), store
+         * its token, then inject the both-active setup text.
+         * A failure for one account never stops the rest, and
+         * the summary names every outcome. Caller holds busy.
+         */
+        private fun autoInviteAccounts(
+            room: SavedRoom,
+            ticked: List<Account>
+        ) {
+            val names = uniqueMemberNames(
+                ticked.map { it.name }, room.myName
+            )
+            val lines = mutableListOf<String>()
+            var sent = 0
+            fun finish() {
+                endBusy()
+                persistAll()
+                val summary = s(
+                    "Invite otomatis: $sent dari ${ticked.size} akun terkirim.",
+                    "Auto-invite: $sent of ${ticked.size} accounts sent."
+                ) + "\n" + lines.joinToString("\n")
+                // Only paint over the room the user is looking
+                // at; tokens are already persisted either way.
+                if (openSlug == room.slug) {
+                    setStatus(summary, error = sent < ticked.size)
+                    render()
+                    refreshDetail(room, silent = true, initial = false)
+                } else {
+                    toast(summary)
+                }
+            }
+            fun step(index: Int) {
+                if (index >= ticked.size) {
+                    finish()
+                    return
+                }
+                val account = ticked[index]
+                val memberName = names[index]
+                if (memberName.isEmpty()) {
+                    lines.add(
+                        "✗ ${account.name} — " + s(
+                            "nama akun tidak bisa jadi nama anggota (pakai huruf/angka); tambahkan manual dari daftar anggota",
+                            "account name cannot become a member name (use letters/numbers); add it manually from the member list"
+                        )
+                    )
+                    step(index + 1)
+                    return
+                }
+                val started = rpcRoom(
+                    room,
+                    listOf(
+                        variant(
+                            room, "roomchat_add_member",
+                            "p_member_name" to memberName,
+                            "p_role" to "agent"
+                        )
+                    )
+                ) { code, json, raw ->
+                    val token = json?.optString("token").orEmpty()
+                    val finalName = optStringAny(json, "name")
+                        .ifBlank { memberName }
+                    if (code in 200..299 && token.isNotEmpty()) {
+                        room.memberTokens[finalName] = token
+                        persistAll()
+                        val link = buildInviteLink(
+                            room.slug, finalName, token,
+                            effectiveUrl(room), effectiveAnon(room),
+                            room.title
+                        )
+                        injectInviteIntoAccount(
+                            account, setupTextBoth(finalName, link)
+                        ) { line, ok ->
+                            if (ok) sent++
+                            lines.add(line)
+                            step(index + 1)
+                        }
+                    } else if (code in 200..299) {
+                        lines.add(
+                            "✗ ${account.name} — " + s(
+                                "server tidak memberi token, jadi invite tidak bisa dibuat; pakai Ganti token di daftar anggota",
+                                "the server returned no token, so no invite can be made; use Replace token in the member list"
+                            )
+                        )
+                        step(index + 1)
+                    } else {
+                        lines.add(
+                            "✗ ${account.name} — " +
+                                rpcErrorMessage(code, raw)
+                        )
+                        step(index + 1)
+                    }
+                }
+                if (!started) {
+                    lines.add(
+                        "✗ ${account.name} — " + s(
+                            "pengaturan room belum lengkap, invite tidak dibuat",
+                            "room settings incomplete, invite not created"
+                        )
+                    )
+                    step(index + 1)
+                }
+            }
+            setStatus(
+                s(
+                    "Mengirim invite otomatis ke ${ticked.size} akun tercentang…",
+                    "Sending auto-invites to ${ticked.size} ticked accounts…"
+                )
+            )
+            step(0)
+        }
+
         // ---------------- detail screen ----------------
 
         private fun renderDetail(room: SavedRoom) {
-            content.addView(
-                fullButton(s("← Daftar room", "← Room list")) {
-                    backToList()
+            // Permanent room drawer + slim header: drawer chips,
+            // one title row (back / title / the ONE panel
+            // button), avatar stack + status strip, small chips.
+            // Members/tasks/manage live behind the panel button.
+            renderRoomDrawer(room.slug)
+            val titleRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            titleRow.addView(
+                smallButton(s("← Daftar", "← Rooms")) { backToList() }
+                    .apply {
+                        contentDescription =
+                            s("← Daftar room", "← Room list")
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { marginEnd = dp(8) }
+                    }
+            )
+            titleRow.addView(
+                wrapLabel(
+                    room.displayTitle(), size = 20f,
+                    bold = true, color = ink
+                ).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                    )
                 }
             )
-            content.addView(pageTitle(room.displayTitle()))
-            content.addView(
-                fullButton(
+            titleRow.addView(
+                smallButton(
                     if (panelHidden) {
+                        s("Panel ▸", "Panel ▸")
+                    } else {
+                        s("Panel ▾", "Panel ▾")
+                    }
+                ) {
+                    captureDrafts()
+                    panelHidden = !panelHidden
+                    prefs.edit()
+                        .putBoolean("room_panel_hidden", panelHidden)
+                        .apply()
+                    render()
+                }.apply {
+                    contentDescription = if (panelHidden) {
                         s(
                             "▸ Tampilkan panel (anggota, tugas, kelola)",
                             "▸ Show panel (members, tasks, manage)"
@@ -5938,57 +6524,52 @@ class MainActivity : AppCompatActivity() {
                             "▾ Hide panel — full-screen chat"
                         )
                     }
-                ) {
-                    captureDrafts()
-                    panelHidden = !panelHidden
-                    prefs.edit()
-                        .putBoolean("room_panel_hidden", panelHidden)
-                        .apply()
-                    render()
                 }
             )
+            content.addView(titleRow)
             headerBox = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
-                visibility =
-                    if (panelHidden) View.GONE else View.VISIBLE
             }
             content.addView(headerBox)
             renderHeader(room)
             content.addView(statusBanner())
-            content.addView(
-                fullButton(s("↻ Muat ulang room", "↻ Reload room")) {
-                    refreshDetail(room, silent = false, initial = false)
-                }
-            )
+            val chipRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            fun headerChip(text: String, action: () -> Unit) {
+                chipRow.addView(
+                    smallButton(text, action).apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { marginEnd = dp(6) }
+                    }
+                )
+            }
+            headerChip(s("↻ Muat ulang", "↻ Reload")) {
+                refreshDetail(room, silent = false, initial = false)
+            }
             // The composer sits after up to 200 message cards;
             // without a jump, replying means scrolling the
             // whole history every time.
-            content.addView(
-                fullButton(
-                    s("↓ Tulis pesan", "↓ Write a message")
-                ) {
-                    val field = messageField
-                    val scroll = overlay
-                    if (field != null && scroll != null) {
-                        val fieldLoc = IntArray(2)
-                        val scrollLoc = IntArray(2)
-                        field.getLocationOnScreen(fieldLoc)
-                        scroll.getLocationOnScreen(scrollLoc)
-                        scroll.smoothScrollTo(
-                            0,
-                            scroll.scrollY +
-                                (fieldLoc[1] - scrollLoc[1]) -
-                                dp(80)
-                        )
-                        field.requestFocus()
-                    }
+            headerChip(s("↓ Tulis pesan", "↓ Write a message")) {
+                val field = messageField
+                val scroll = overlay
+                if (field != null && scroll != null) {
+                    val fieldLoc = IntArray(2)
+                    val scrollLoc = IntArray(2)
+                    field.getLocationOnScreen(fieldLoc)
+                    scroll.getLocationOnScreen(scrollLoc)
+                    scroll.smoothScrollTo(
+                        0,
+                        scroll.scrollY +
+                            (fieldLoc[1] - scrollLoc[1]) -
+                            dp(80)
+                    )
+                    field.requestFocus()
                 }
-            )
-            if (!panelHidden) content.addView(
-                fullButton(roomNotifyModeButtonText(room)) {
-                    roomNotifyModeDialog(room)
-                }
-            )
+            }
+            content.addView(chipRow)
 
             if (room.myName.isBlank()) {
                 val box = cardBox()
@@ -6056,14 +6637,14 @@ class MainActivity : AppCompatActivity() {
             // Channel chips: Room | DM <name> (+ close). Only
             // channels the user opened; DM history for a peer
             // opens from that member's DM button.
-            val chipRow = LinearLayout(this@MainActivity).apply {
+            val channelChipRow = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
             }
             fun chipParams() = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { marginEnd = dp(6) }
-            chipRow.addView(
+            channelChipRow.addView(
                 smallButton(
                     (if (dmPeer == null) "✓ " else "") +
                         s("Room", "Room")
@@ -6071,14 +6652,14 @@ class MainActivity : AppCompatActivity() {
                     .apply { layoutParams = chipParams() }
             )
             for (peer in openDmPeers.toList()) {
-                chipRow.addView(
+                channelChipRow.addView(
                     smallButton(
                         (if (peer == dmPeer) "✓ " else "") +
                             "DM $peer"
                     ) { switchChannel(peer) }
                         .apply { layoutParams = chipParams() }
                 )
-                chipRow.addView(
+                channelChipRow.addView(
                     smallButton("✕") { closeDm(peer) }.apply {
                         layoutParams = chipParams()
                         contentDescription = s(
@@ -6091,7 +6672,7 @@ class MainActivity : AppCompatActivity() {
             content.addView(
                 HorizontalScrollView(this@MainActivity).apply {
                     isHorizontalScrollBarEnabled = false
-                    addView(chipRow)
+                    addView(channelChipRow)
                 }
             )
             if (dmPeer != null) {
@@ -6220,6 +6801,21 @@ class MainActivity : AppCompatActivity() {
                 minL = 3, maxL = 8
             )
             messageField?.let { installRoomPaste(it) }
+            // @mention autocomplete chips sit above the composer;
+            // room channel only (a DM has exactly one reader).
+            mentionBox = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                visibility = View.GONE
+            }
+            content.addView(
+                HorizontalScrollView(this@MainActivity).apply {
+                    isHorizontalScrollBarEnabled = false
+                    addView(mentionBox)
+                }
+            )
+            if (dmPeer == null) {
+                messageField?.let { installMentionAutocomplete(it, room) }
+            }
             content.addView(messageField)
             val sendBlock = gate(
                 room,
@@ -6596,6 +7192,11 @@ class MainActivity : AppCompatActivity() {
                     if (panelHidden) View.GONE else View.VISIBLE
             }
             content.addView(panelBox)
+            panelBox.addView(
+                fullButton(roomNotifyModeButtonText(room)) {
+                    roomNotifyModeDialog(room)
+                }
+            )
             // --- members ---
             panelBox.addView(sectionTitle(s("Anggota", "Members")))
             panelBox.addView(
@@ -7091,25 +7692,45 @@ class MainActivity : AppCompatActivity() {
         private fun renderHeader(room: SavedRoom) {
             val box = headerBox ?: return
             box.removeAllViews()
-            val lines = StringBuilder()
-            lines.append(
+            // Member presence, honest marks as on the member
+            // cards: ● ready, ◔ polling, ◑ listening, ◍ stalled,
+            // ◐ online only, ○ offline. Revoked members vanish.
+            val present = mutableListOf<Pair<String, MemberPresence>>()
+            for (i in 0 until members.length()) {
+                val member = members.optJSONObject(i) ?: continue
+                if (member.optBoolean("revoked", false)) continue
+                val name = member.optString("name")
+                if (name.isEmpty()) continue
+                present.add(
+                    name to memberPresence(
+                        member.optBoolean("online", false),
+                        member.optString("note"),
+                        lastSeenAt = member.optString("last_seen_at")
+                    )
+                )
+            }
+            if (present.isNotEmpty()) {
+                box.addView(avatarStack(present))
+            }
+            val strip = StringBuilder()
+            strip.append(
                 if (room.closed) {
                     s("🔒 Ditutup", "🔒 Closed")
                 } else {
                     s("🟢 Terbuka", "🟢 Open")
                 }
             )
-            lines.append(" · ").append(modeLabel(room.mode))
+            strip.append(" · ").append(modeLabel(room.mode))
             if (room.myName.isNotBlank()) {
-                lines.append("\n").append(s("Kamu: ", "You: "))
+                strip.append(" · ").append(s("Kamu: ", "You: "))
                     .append(room.myName)
                 if (room.myRole.isNotBlank()) {
-                    lines.append(" (").append(roleLabel(room.myRole))
+                    strip.append(" (").append(roleLabel(room.myRole))
                         .append(")")
                 }
                 val myWorkRole = myPermissions(room).workRole
                 if (myWorkRole.isNotEmpty()) {
-                    lines.append(" · 🏷 ").append(myWorkRole)
+                    strip.append(" · 🏷 ").append(myWorkRole)
                 }
             }
             val turn = optStringAny(info, "turn", "next_turn", "turn_name")
@@ -7117,47 +7738,32 @@ class MainActivity : AppCompatActivity() {
                 info, "designated", "designated_name"
             )
             if (room.mode == "chain" && turn.isNotEmpty()) {
-                lines.append("\n").append(
-                    s("Giliran kirim: $turn", "Turn to send: $turn")
+                strip.append(" · ").append(
+                    s("Giliran: $turn", "Turn: $turn")
                 )
                 if (turn == room.myName) {
-                    lines.append(
-                        s(" — giliranmu!", " — your turn!")
-                    )
+                    strip.append(s(" — giliranmu!", " — your turn!"))
                 }
             }
             if (room.mode == "single" && designated.isNotEmpty()) {
-                lines.append("\n").append(
+                strip.append(" · ").append(
                     s(
-                        "Pengirim pilihan: $designated",
-                        "Chosen sender: $designated"
+                        "Pengirim: $designated",
+                        "Sender: $designated"
                     )
                 )
             }
-            lines.append("\n").append(room.slug)
-            // Member strip with the same honest marks as the
-            // member cards: ● listening, ◐ online only, ○ offline.
-            val strip = StringBuilder()
-            for (i in 0 until members.length()) {
-                val member = members.optJSONObject(i) ?: continue
-                if (member.optBoolean("revoked", false)) continue
-                val name = member.optString("name")
-                if (name.isEmpty()) continue
-                if (strip.isNotEmpty()) strip.append("   ")
-                strip.append(
-                    memberPresenceMark(
-                        memberPresence(
-                            member.optBoolean("online", false),
-                            member.optString("note"),
-                            lastSeenAt = member.optString("last_seen_at")
-                        )
+            box.addView(statusStrip(strip.toString()))
+            if (present.isNotEmpty()) {
+                box.addView(
+                    statusStrip(
+                        present.joinToString("   ") { (name, kind) ->
+                            "${memberPresenceMark(kind)} $name"
+                        }
                     )
-                ).append(" ").append(name)
+                )
             }
-            if (strip.isNotEmpty()) {
-                lines.append("\n").append(strip)
-            }
-            box.addView(wrapLabel(lines.toString(), color = ink))
+            box.addView(statusStrip(room.slug))
         }
 
         private fun messageTime(raw: String): String {
@@ -7236,7 +7842,7 @@ class MainActivity : AppCompatActivity() {
             val links = parseSideChatLinks(body)
             if (links.isEmpty()) {
                 card.addView(
-                    wrapLabel(body, color = ink).apply {
+                    wrapLabel(body, size = 16.5f, color = ink).apply {
                         setTextIsSelectable(true)
                     }
                 )
@@ -7247,7 +7853,7 @@ class MainActivity : AppCompatActivity() {
                 val before = body.substring(pos, link.start).trim()
                 if (before.isNotEmpty()) {
                     card.addView(
-                        wrapLabel(before, color = ink).apply {
+                        wrapLabel(before, size = 16.5f, color = ink).apply {
                             setTextIsSelectable(true)
                         }
                     )
@@ -7258,7 +7864,7 @@ class MainActivity : AppCompatActivity() {
             val after = body.substring(pos).trim()
             if (after.isNotEmpty()) {
                 card.addView(
-                    wrapLabel(after, color = ink).apply {
+                    wrapLabel(after, size = 16.5f, color = ink).apply {
                         setTextIsSelectable(true)
                     }
                 )
@@ -7329,10 +7935,11 @@ class MainActivity : AppCompatActivity() {
             for (message in visible) {
                 val from = optStringAny(message, "from", "name", "sender")
                 val body = message.optString("body")
-                val card = cardBox()
-                if (from == room.myName) {
-                    card.background = roundedBg(fillControl, 14)
-                }
+                // Roomy bubble, accent stripe + small label in
+                // the sender's own colour.
+                val (card, bubble) = roomBubble(
+                    from, mine = from == room.myName
+                )
                 val head = StringBuilder(from)
                 val time = messageTime(message.optString("created_at"))
                 if (time.isNotEmpty()) head.append(" · ").append(time)
@@ -7346,15 +7953,18 @@ class MainActivity : AppCompatActivity() {
                 if (messageDmTo(message) != null) {
                     head.append(" · 🔒 DM")
                 }
-                card.addView(
-                    wrapLabel(head.toString(), bold = true, color = ink)
+                bubble.addView(
+                    wrapLabel(
+                        head.toString(), size = 12f, bold = true,
+                        color = agentAccentColor(from)
+                    )
                 )
                 val replyTo = message.optLong("reply_to", 0L)
                 if (replyTo > 0L) {
                     val quoted = visible.firstOrNull {
                         it.optLong("id", 0L) == replyTo
                     }
-                    card.addView(
+                    bubble.addView(
                         wrapLabel(
                             if (quoted != null) {
                                 val qFrom = optStringAny(
@@ -7373,17 +7983,17 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
                 if (body.isNotEmpty()) {
-                    addMessageBody(card, body)
+                    addMessageBody(bubble, body)
                 }
                 parseMediaMeta(message.optJSONObject("media"))?.let { meta ->
-                    renderMediaInCard(room, meta, card)
+                    renderMediaInCard(room, meta, bubble)
                 }
                 val msgId = message.optLong("id", 0L)
                 if (msgId > 0L &&
                     sendBlock == PermissionBlock.NONE &&
                     peerBlock == DmPeerBlock.NONE
                 ) {
-                    card.addView(
+                    bubble.addView(
                         smallButton(s("Balas", "Reply")) {
                             captureDrafts()
                             replyToId = msgId
@@ -8119,6 +8729,96 @@ class MainActivity : AppCompatActivity() {
          * is handed back for normal insertion. The clipboard
          * button below is the always-available path.
          */
+        /**
+         * @mention autocomplete for the room composer: typing
+         * "@" (word start) shows member chips (+ @all); tapping
+         * one completes the token and keeps the rest of the
+         * draft. Never sends, never rewrites anything else.
+         */
+        private fun installMentionAutocomplete(
+            field: EditText,
+            room: SavedRoom
+        ) {
+            field.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(
+                    s: CharSequence?, start: Int, count: Int, after: Int
+                ) = Unit
+
+                override fun onTextChanged(
+                    s: CharSequence?, start: Int, before: Int, count: Int
+                ) = Unit
+
+                override fun afterTextChanged(editable: Editable?) {
+                    val box = mentionBox ?: return
+                    if (applyingMention) {
+                        box.visibility = View.GONE
+                        return
+                    }
+                    val text = editable?.toString().orEmpty()
+                    val mention = mentionQueryAt(
+                        text, field.selectionStart
+                    )
+                    if (mention == null) {
+                        box.visibility = View.GONE
+                        box.removeAllViews()
+                        return
+                    }
+                    // Members first, @all last: typing @al for
+                    // Alpha must not put @all under the thumb.
+                    // Observers cannot reply, never suggested.
+                    val names = mutableListOf<String>()
+                    for (i in 0 until members.length()) {
+                        val member = members.optJSONObject(i) ?: continue
+                        if (member.optBoolean("revoked", false)) continue
+                        if (member.optString("role") == "observer") {
+                            continue
+                        }
+                        val name = member.optString("name")
+                        if (name.isEmpty() || name == room.myName) continue
+                        names.add(name)
+                    }
+                    names.add("all")
+                    val candidates = mentionCandidates(
+                        names, mention.query
+                    )
+                    box.removeAllViews()
+                    if (candidates.isEmpty()) {
+                        box.visibility = View.GONE
+                        return
+                    }
+                    for (name in candidates) {
+                        box.addView(
+                            smallButton("@$name") {
+                                val current =
+                                    field.text?.toString().orEmpty()
+                                val live = mentionQueryAt(
+                                    current, field.selectionStart
+                                ) ?: return@smallButton
+                                val (next, cursor) = applyMention(
+                                    current, live, name
+                                )
+                                applyingMention = true
+                                field.setText(next)
+                                field.setSelection(
+                                    cursor.coerceAtMost(next.length)
+                                )
+                                applyingMention = false
+                                mentionBox?.visibility = View.GONE
+                                field.requestFocus()
+                            }.apply {
+                                layoutParams = LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT
+                                ).apply { marginEnd = dp(6) }
+                                setTextColor(agentAccentColor(name))
+                            }
+                        )
+                    }
+                    box.visibility = View.VISIBLE
+                }
+            })
+        }
+
         private fun installRoomPaste(field: EditText) {
             ViewCompat.setOnReceiveContentListener(
                 field,

@@ -189,7 +189,9 @@ export function bridgeMemberName(accountName: string): string {
 /** One-paste setup instruction for an agent account (musetalk
  *  pattern): the agent installs itself once, then polls `check`
  *  on a schedule from inside its own Muse and replies. The app
- *  never injects into chats or captures DOM replies. */
+ *  The only text the app ever types into an account chat is
+ *  this exact setup instruction (auto-invite, draft-empty
+ *  only); it never captures DOM replies. */
 export type SetupMode = "both" | "fast" | "saver";
 
 /** Unknown/legacy invite modes: "fast" and "saver" from old
@@ -220,7 +222,9 @@ export function withSetupMode(inviteLink: string, mode: SetupMode): string {
  *  a scheduled check every minute as backup, running at the same
  *  time — no Fast-vs-Saver choice for the owner to get wrong.
  *  "fast"/"saver" remain only so old invite links stay readable.
- *  The app never injects into chats or captures DOM replies.
+ *  Auto-invite may type this exact text into the account's
+ *  own main chat (never over a draft); DOM replies are never
+ *  captured.
  *  Realtime websockets are NOT used: room tables have no anon
  *  grants by design and a broadcast channel keyed by the anon
  *  key would be spoofable — the token-validated RPC poll inside
@@ -1642,6 +1646,317 @@ export function mentionsMe(body: unknown, myName: string): boolean {
   return false;
 }
 
+// ---- desktop room UI: pure view models ---------------------------
+// Original layout for this app: accent bubbles, a permanent room
+// rail, stacked-avatar header, target dropdown + @mention
+// autocomplete, create-room checklist. All decisions that can be
+// pure live here so they are testable without a DOM.
+
+/** Stable accent hue (0-359) from a member name: the same agent
+ *  keeps the same colour in bubbles, avatars and the mention
+ *  popup, across restarts and devices. Trim/case-insensitive. */
+export function agentAccentHue(name: string): number {
+  const key = (typeof name === "string" ? name : "").trim().toLowerCase();
+  let h = 2166136261;
+  for (const ch of key || "?") {
+    h ^= ch.codePointAt(0) ?? 0;
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) % 360;
+}
+
+/** Two-letter avatar initials; "?" when the name has no letters. */
+export function agentInitials(name: string): string {
+  const parts = (typeof name === "string" ? name : "")
+    .split(/[^A-Za-z0-9]+/).filter(Boolean);
+  if (!parts.length) return "?";
+  const first = parts[0][0].toUpperCase();
+  const second = (parts[1]?.[0] ?? parts[0][1] ?? "").toUpperCase();
+  return first + second;
+}
+
+/** What the bubble Copy button puts on the clipboard. */
+export function messageCopyText(body: string, mediaName: string): string {
+  if (body) return body;
+  return mediaName ? `📎 ${mediaName}` : "";
+}
+
+const MENTION_CHAR = /[A-Za-z0-9_.-]/;
+/** The @token being typed at the caret, or null. A mention starts
+ *  a word (a@b is an address), and the token may extend past the
+ *  caret — completing replaces the whole token, never half. */
+export function mentionQueryAt(
+  text: string, caret: number,
+): { query: string; start: number; end: number } | null {
+  if (typeof text !== "string" || !Number.isInteger(caret) ||
+      caret < 0 || caret > text.length) return null;
+  let start = caret;
+  while (start > 0 && MENTION_CHAR.test(text[start - 1])) start--;
+  if (start === 0 || text[start - 1] !== "@") return null;
+  const at = start - 1;
+  if (at > 0 && /[A-Za-z0-9_@.]/.test(text[at - 1])) return null;
+  let end = caret;
+  while (end < text.length && MENTION_CHAR.test(text[end])) end++;
+  // Trailing punctuation is sentence, not part of the name.
+  while (end > caret && /[.-]$/.test(text[end - 1])) end--;
+  return { query: text.slice(start, caret), start: at, end };
+}
+
+/** Mention suggestions: prefix matches first, then alphabetical,
+ *  capped. Self, observers (cannot reply) and revoked members are
+ *  never suggested; "@all" leads when it matches the query. */
+export function mentionCandidates(
+  members: Array<Pick<MemberInfo, "name" | "role" | "revoked">>,
+  query: string, myName: string, limit = 8,
+): string[] {
+  const q = (query || "").toLowerCase();
+  const names = [...new Set((members || [])
+    .filter((m) => m && !m.revoked && m.role !== "observer" &&
+      m.name && m.name !== myName && m.name.toLowerCase() !== "all")
+    .map((m) => m.name))]
+    .filter((n) => n.toLowerCase().includes(q))
+    .sort((a, b) => {
+      const pa = a.toLowerCase().startsWith(q) ? 0 : 1;
+      const pb = b.toLowerCase().startsWith(q) ? 0 : 1;
+      return pa - pb || a.localeCompare(b);
+    });
+  // "@all" only when no member prefix-matches: typing @al for
+  // Alpha must never Enter-accept @all by accident. Typing the
+  // full @all still offers it (no member is named that here).
+  const memberPrefix = names.some((n) => n.toLowerCase().startsWith(q));
+  const out = "all".startsWith(q) && (q === "" || q === "all" || !memberPrefix)
+    ? ["all", ...names] : names;
+  return out.slice(0, Math.max(1, limit));
+}
+
+/** Replace the @token [start,end) with "@name" plus one space
+ *  when the next character is not already whitespace. */
+export function applyMention(
+  text: string, start: number, end: number, name: string,
+): { text: string; caret: number } {
+  const insert = `@${name}`;
+  const after = text.slice(end);
+  const gap = after && !/^\s/.test(after) ? " " : after ? "" : " ";
+  const next = text.slice(0, start) + insert + gap + after;
+  return { text: next, caret: start + insert.length + gap.length };
+}
+
+export interface ComposerTarget {
+  value: string; kind: "room" | "dm" | "mention"; name: string;
+  disabled: boolean; reason: "" | "noDm";
+}
+/** Composer destination options. DM options honour can_dm (mine
+ *  and the peer's) and never offer an observer peer (the server
+ *  rejects that DM); mention options stay in the room and wake
+ *  one agent. Revoked members and myself never appear. */
+export function composerTargets(
+  members: Array<Pick<MemberInfo, "name" | "role" | "revoked" | "canDm">>,
+  myName: string, opts: { myCanDm: boolean },
+): ComposerTarget[] {
+  const live = (members || []).filter((m) =>
+    m && !m.revoked && m.name && m.name !== myName);
+  const out: ComposerTarget[] = [
+    { value: "room", kind: "room", name: "", disabled: false, reason: "" },
+  ];
+  for (const m of live) {
+    if (m.role === "observer") continue;
+    const noDm = !opts.myCanDm || m.canDm === false;
+    out.push({ value: `dm:${m.name}`, kind: "dm", name: m.name,
+      disabled: noDm, reason: noDm ? "noDm" : "" });
+  }
+  for (const m of live) {
+    if (m.role === "observer") continue;
+    out.push({ value: `mention:${m.name}`, kind: "mention",
+      name: m.name, disabled: false, reason: "" });
+  }
+  return out;
+}
+
+/** Parse a dropdown value back; anything malformed is null, so a
+ *  stale/foreign value can never open a DM with a garbage name. */
+export function parseComposerTarget(value: unknown):
+  | { kind: "room" } | { kind: "dm"; peer: string }
+  | { kind: "mention"; name: string } | null {
+  if (value === "room") return { kind: "room" };
+  if (typeof value !== "string") return null;
+  const m = /^(dm|mention):([A-Za-z0-9][A-Za-z0-9_.-]{0,63})$/.exec(value);
+  if (!m) return null;
+  return m[1] === "dm" ? { kind: "dm", peer: m[2] }
+    : { kind: "mention", name: m[2] };
+}
+
+export interface RoomRailItem {
+  key: string; title: string; active: boolean; closed: boolean;
+  unread: number; unreadLabel: string; memberCount: number | null;
+}
+/** Permanent room rail rows. Member counts are last-known (only
+ *  the open room's members are loaded); unknown stays null and
+ *  renders no badge — never an invented number. */
+export function roomRailModel(
+  rooms: Array<Pick<RoomEntry, "room" | "name" | "title" | "closed">>,
+  activeKey: string,
+  unreadByKey: Record<string, number>,
+  memberCounts: Record<string, number>,
+): RoomRailItem[] {
+  return (rooms || []).map((e) => {
+    const key = entryKey(e);
+    const unread = Math.max(0, Math.floor(unreadByKey?.[key] || 0));
+    const count = memberCounts?.[key];
+    return {
+      key, title: e.title.trim() || e.room,
+      active: key === activeKey, closed: !!e.closed,
+      unread, unreadLabel: badgeLabel(unread),
+      memberCount: Number.isFinite(count) && count > 0
+        ? Math.floor(count) : null,
+    };
+  });
+}
+
+/** Last-known member counts as stored; junk drops, counts cap. */
+export function normalizeMemberCounts(
+  raw: unknown,
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (Object.keys(out).length >= 200) break;
+    const n = typeof v === "number" ? Math.floor(v) : NaN;
+    if (k && k.length <= 300 && Number.isFinite(n) && n > 0 && n <= 10000) {
+      out[k] = n;
+    }
+  }
+  return out;
+}
+
+/** Slim-header counts by honest presence state (revoked excluded). */
+export function headerPresenceSummary(
+  members: Array<{ revoked: boolean; presence: MemberPresence }>,
+): { total: number; ready: number; polling: number; listening: number;
+  stalled: number; online: number; offline: number } {
+  const out = { total: 0, ready: 0, polling: 0, listening: 0,
+    stalled: 0, online: 0, offline: 0 };
+  for (const m of members || []) {
+    if (!m || m.revoked) continue;
+    out.total++;
+    out[m.presence]++;
+  }
+  return out;
+}
+
+export interface CreateRoomAccountRow {
+  id: string; name: string; sleeping: boolean;
+  memberName: string; duplicate: boolean;
+}
+/** Create-room checklist rows: the member name each account would
+ *  get (owner clash -> "-agent", same rule as seating), with
+ *  later duplicates of one member name marked unselectable. */
+export function createRoomAccountRows(
+  accounts: Array<{ id: string; name: string; sleeping: boolean }>,
+  ownerName: string,
+): CreateRoomAccountRow[] {
+  const seen = new Set<string>();
+  return (accounts || []).map((a) => {
+    let memberName = bridgeMemberName(a.name);
+    if (memberName === ownerName) {
+      memberName = `${memberName}-agent`.slice(0, 64);
+    }
+    const duplicate = seen.has(memberName);
+    seen.add(memberName);
+    return { id: a.id, name: a.name, sleeping: !!a.sleeping,
+      memberName, duplicate };
+  });
+}
+
+/** Checked ids that may actually be invited: known rows only, no
+ *  duplicates, account order (stable seating + reporting). */
+export function normalizeCreateSelection(
+  rows: CreateRoomAccountRow[], selected: Iterable<string>,
+): string[] {
+  const want = new Set(selected || []);
+  return rows.filter((r) => want.has(r.id) && !r.duplicate)
+    .map((r) => r.id);
+}
+
+// Auto-invite hook (provided by the desktop backend lane):
+// window.museDeckAutoInvite(targets) sends each exact setup text
+// into that account's own main chat and resolves one result per
+// target. `ok` only when the send was verified in the page;
+// sleeping accounts are never woken and drafts never overwritten,
+// so failures are normal and fall back to copying the setup
+// text — except code "not-verified", which may already have
+// sent and must not be pasted again blindly. Setup texts carry
+// invite links (secrets): same shell, never logged.
+export const ROOM_AUTO_INVITE_GLOBAL = "museDeckAutoInvite";
+export interface RoomAutoInviteTarget {
+  accountId: string;
+  /** Exact setupInstruction(...) text made for this account. */
+  text: string;
+}
+export interface RoomAutoInviteResultItem {
+  accountId: string; ok: boolean; code: string; message: string;
+}
+export type RoomAutoInviteHook = (
+  targets: RoomAutoInviteTarget[],
+) => Promise<RoomAutoInviteResultItem[]>;
+
+export function resolveAutoInviteHook(
+  scope: unknown,
+): RoomAutoInviteHook | null {
+  if (!scope || typeof scope !== "object") return null;
+  const fn = (scope as Record<string, unknown>)[ROOM_AUTO_INVITE_GLOBAL];
+  return typeof fn === "function" ? fn as RoomAutoInviteHook : null;
+}
+
+/** Normalize hook results against the ids actually sent: unknown
+ *  ids drop, an ok result wins over a stale failure entry, and
+ *  unmentioned ids count as failed (never silently "done"). */
+export function normalizeAutoInviteResult(
+  raw: unknown, ids: string[],
+): { invited: string[];
+  failed: Array<{ id: string; code: string; error: string }> } {
+  const known = new Set(ids);
+  const invited = new Set<string>();
+  const errors = new Map<string, { code: string; error: string }>();
+  if (Array.isArray(raw)) {
+    for (const item of raw as Array<Partial<RoomAutoInviteResultItem>>) {
+      if (!item || typeof item.accountId !== "string" ||
+          !known.has(item.accountId)) continue;
+      if (item.ok === true) invited.add(item.accountId);
+      else if (!errors.has(item.accountId)) {
+        errors.set(item.accountId, {
+          code: typeof item.code === "string" ? item.code : "",
+          error: typeof item.message === "string" ? item.message : "",
+        });
+      }
+    }
+  }
+  return {
+    invited: ids.filter((id) => invited.has(id)),
+    failed: ids.filter((id) => !invited.has(id)).map((id) => ({
+      id, code: errors.get(id)?.code ?? "",
+      error: errors.get(id)?.error ?? "",
+    })),
+  };
+}
+
+export async function runAutoInvite(
+  scope: unknown, targets: RoomAutoInviteTarget[],
+): Promise<{ status: "no-hook" | "done" | "error";
+  invited: string[];
+  failed: Array<{ id: string; code: string; error: string }> }> {
+  const hook = resolveAutoInviteHook(scope);
+  const ids = targets.map((a) => a.accountId);
+  if (!hook) return { status: "no-hook", invited: [], failed: [] };
+  try {
+    const raw = await hook(targets);
+    return { status: "done", ...normalizeAutoInviteResult(raw, ids) };
+  } catch (e) {
+    const error = e instanceof Error ? e.message : String(e);
+    return { status: "error", invited: [],
+      failed: ids.map((id) => ({ id, code: "", error })) };
+  }
+}
+
 /** One-line, length-capped excerpt that cannot leak an invite link,
  *  URL or token into the OS notification shade. */
 export function safeNotificationSnippet(
@@ -2177,6 +2492,22 @@ export function initRoomchat(
     catch { /* storage full/blocked: channel stays in memory */ }
   };
   const drafts = new Map<string, string>();
+  // Last-known member count per room for the permanent rail:
+  // only the open room's members are loaded, so other rooms show
+  // the count from when they were last open (or no badge).
+  const LS_MEMBER_COUNTS = "muse-deck.roomchat.memberCounts.v1";
+  const loadMemberCounts = (): Record<string, number> => {
+    try {
+      return normalizeMemberCounts(
+        JSON.parse(localStorage.getItem(LS_MEMBER_COUNTS) || "{}"));
+    } catch { return {}; }
+  };
+  const memberCounts = loadMemberCounts();
+  const persistMemberCounts = () => {
+    try {
+      localStorage.setItem(LS_MEMBER_COUNTS, JSON.stringify(memberCounts));
+    } catch { /* rail badge stays in memory */ }
+  };
   // Every message fetched for the open room this session (room +
   // my DMs), so switching channel re-renders instantly without a
   // refetch and without losing the poll cursor.
@@ -2587,6 +2918,7 @@ export function initRoomchat(
    *  quote target never crosses channels, messages re-render
    *  from the session cache. */
   function setChannel(peer: string | null) {
+    closeMention();
     const entry = active();
     if (!entry) return;
     const field = $("room-input") as HTMLTextAreaElement;
@@ -2911,7 +3243,8 @@ export function initRoomchat(
         notifyStore.rooms[key]?.unread ?? 0,
         notifyStore.prefs.perRoom[key] ?? "",
         effectiveRoomNotifyMode(notifyStore.prefs, key)];
-    })) + store.active + notifyStore.prefs.globalMode;
+    })) + store.active + notifyStore.prefs.globalMode +
+      JSON.stringify(memberCounts) + getUiLanguage();
     if (sig === roomListSig) return;
     // Never rebuild the list under an open per-room select: the
     // dropdown would slam shut mid-choice. The next poll re-renders.
@@ -2921,6 +3254,7 @@ export function initRoomchat(
     const box = $("room-list");
     if (!store.rooms.length) {
       box.innerHTML = `<p class="note room-empty-note">${esc(t("roomNoRooms"))}</p>`;
+      renderRoomRail();
       return;
     }
     const modeOptions = (selected: string) =>
@@ -2950,16 +3284,7 @@ export function initRoomchat(
         `${modeOptions(notifyStore.prefs.perRoom[key] ?? "")}</select></div>`;
     }).join("");
     box.querySelectorAll<HTMLButtonElement>("[data-room-key]").forEach((b) =>
-      b.addEventListener("click", () => {
-        if (b.dataset.roomKey === store.active) return;
-        store.active = b.dataset.roomKey ?? "";
-        persist();
-        const entry = active();
-        if (entry) markRoomRead(entry);
-        resetRoomView();
-        renderAll();
-        void poll(true);
-      }));
+      b.addEventListener("click", () => switchRoom(b.dataset.roomKey ?? "")));
     box.querySelectorAll<HTMLSelectElement>("[data-room-notify]").forEach((sel) =>
       sel.addEventListener("change", () => {
         const key = sel.dataset.roomNotify ?? "";
@@ -2973,6 +3298,7 @@ export function initRoomchat(
         roomListSig = "";
         renderRoomList();
       }));
+    renderRoomRail();
   }
 
   /** Sync the global notification controls with saved prefs (also
@@ -3189,7 +3515,13 @@ export function initRoomchat(
     const attach = $("room-attach") as HTMLButtonElement;
     attach.disabled = !entry || mediaUploading || dm ||
       isClosed() || observer || !myCan("canMedia");
-    attach.title = attachNote;
+    // One-line composer: paperclip only, words in title/aria.
+    // data-i18n removed so the static pass cannot restore the
+    // long label over the compact one.
+    attach.removeAttribute("data-i18n");
+    attach.textContent = "📎";
+    attach.setAttribute("aria-label", t("roomAttach"));
+    attach.title = attachNote || t("roomAttach");
     ($("room-attach-remove") as HTMLButtonElement).disabled = mediaUploading || !attachments.length;
     const note = $("room-composer-note");
     const shown = captionNote || blockNote || attachNote;
@@ -3209,6 +3541,7 @@ export function initRoomchat(
       taskNote.textContent = taskShown;
     }
     renderChannelBar();
+    renderComposerTarget();
   }
 
   function renderMembers() {
@@ -3234,9 +3567,16 @@ export function initRoomchat(
       if (entry && m.name === entry.name) return "ready";
       return memberPresence(m);
     };
-    $("room-members").textContent = members.filter((m) => !m.revoked)
-      .map((m) => `${memberPresenceMark(presenceOf(m))} ${m.name}`)
-      .join("   ");
+    renderHeadSummary(presenceOf);
+    if (entry && members.length) {
+      const count = members.filter((m) => !m.revoked).length;
+      if (memberCounts[entryKey(entry)] !== count) {
+        memberCounts[entryKey(entry)] = count;
+        persistMemberCounts();
+        roomListSig = "";
+        renderRoomList();
+      }
+    }
     fillMemberSelect("room-task-assignee", t("roomTaskAssigneeNone"), false);
     fillMemberSelect("room-designated", t("roomDesignatedNone"), true);
     if (!entry || !members.length) {
@@ -3347,6 +3687,7 @@ export function initRoomchat(
       ? `${t("roomStepChat")} — ${displayTitle(entry)}` +
         (ch.kind === "dm" ? ` · ${t("roomChannelDm", { name: ch.peer })}` : "")
       : t("roomStepChat");
+    renderStatusStrip();
   }
 
   function renderAll() {
@@ -3362,6 +3703,7 @@ export function initRoomchat(
   }
 
   function resetRoomView() {
+    closeMention();
     replyTo = null;
     channelCache = [];
     closeMediaPopup();
@@ -3505,43 +3847,61 @@ export function initRoomchat(
   });
 
   // ---- create / join ----------------------------------------------
-  $("room-create").addEventListener("click", async () => {
+  /** Create + open a room. Shared by the side form and the
+   *  create-room modal; throws a plain-language message the
+   *  caller shows where the user clicked. */
+  async function createRoomFromForm(
+    titleRaw: string, nameRaw: string, mode: string,
+  ): Promise<RoomEntry> {
     const err = readSupabase(true);
-    if (err) { status(err); saveStatus(err); ($("room-setup") as HTMLDetailsElement).open = true; return; }
-    const title = input("room-new-title").value.trim().slice(0, 200);
-    const name = input("room-new-name").value.trim();
-    if (!name) { status(t("roomNameRequired")); input("room-new-name").focus(); return; }
-    if (!NAME_RE.test(name)) { status(t("roomBadName")); input("room-new-name").focus(); return; }
-    const mode = select("room-new-mode").value;
-    busy("room-create", true, t("roomCreating"));
+    if (err) {
+      saveStatus(err);
+      ($("room-setup") as HTMLDetailsElement).open = true;
+      throw new Error(err);
+    }
+    const title = titleRaw.trim().slice(0, 200);
+    const name = nameRaw.trim();
+    if (!name) throw new Error(t("roomNameRequired"));
+    if (!NAME_RE.test(name)) throw new Error(t("roomBadName"));
+    const slug = "room-" + rand(4);
+    let data: { token: string; title?: string; mode?: string };
     try {
-      const slug = "room-" + rand(4);
-      const data = await rpc(store, "roomchat_create_room",
+      data = await rpc(store, "roomchat_create_room",
         { p_slug: slug, p_title: title, p_mode: mode, p_owner_name: name }) as
         { token: string; title?: string; mode?: string };
-      const entry: RoomEntry = {
-        room: slug, token: data.token, name,
-        title: data.title ?? title, mode: data.mode ?? mode,
-        role: "owner", closed: false, links: {},
-      };
-      entry.links[name] = inviteLink(entry, name, data.token);
-      store.rooms.push(entry);
-      store.active = entryKey(entry);
-      store.lastName = name;
-      // New room: baseline at 0 so the first agent message can
-      // notify instead of being absorbed by first-sight history.
-      if (seedRoomNotifyBaseline(notifyStore, entryKey(entry), 0)) {
-        persistNotify();
-      }
-      persist();
-      input("room-new-title").value = "";
-      resetRoomView();
-      connState = "ok";
-      renderAll();
-      status(t("roomCreated", { title: displayTitle(entry) }));
-      void poll(true);
-    } catch (e) { status(friendly(e)); }
-    finally { busy("room-create", false, t("roomCreate")); }
+    } catch (e) { throw new Error(friendly(e)); }
+    const entry: RoomEntry = {
+      room: slug, token: data.token, name,
+      title: data.title ?? title, mode: data.mode ?? mode,
+      role: "owner", closed: false, links: {},
+    };
+    entry.links[name] = inviteLink(entry, name, data.token);
+    store.rooms.push(entry);
+    store.active = entryKey(entry);
+    store.lastName = name;
+    // New room: baseline at 0 so the first agent message can
+    // notify instead of being absorbed by first-sight history.
+    if (seedRoomNotifyBaseline(notifyStore, entryKey(entry), 0)) {
+      persistNotify();
+    }
+    persist();
+    input("room-new-title").value = "";
+    resetRoomView();
+    connState = "ok";
+    renderAll();
+    status(t("roomCreated", { title: displayTitle(entry) }));
+    void poll(true);
+    return entry;
+  }
+  $("room-create").addEventListener("click", async () => {
+    busy("room-create", true, t("roomCreating"));
+    try {
+      await createRoomFromForm(input("room-new-title").value,
+        input("room-new-name").value, select("room-new-mode").value);
+    } catch (e) {
+      status(e instanceof Error ? e.message : friendly(e));
+      input("room-new-name").focus();
+    } finally { busy("room-create", false, t("roomCreate")); }
   });
 
   $("room-join").addEventListener("click", async () => {
@@ -3624,6 +3984,8 @@ export function initRoomchat(
     localStorage.setItem(LS_BRIDGE, JSON.stringify(allBridge));
     const wasActive = store.active === entryKey(entry);
     coalescer.drop(entryKey(entry));
+    delete memberCounts[entryKey(entry)];
+    persistMemberCounts();
     delete dmStore[entryKey(entry)];
     persistDmStore();
     for (const k of [...drafts.keys()]) {
@@ -4756,7 +5118,11 @@ export function initRoomchat(
           : "";
         const row = document.createElement("div");
         row.className = `room-msg${from === entry.name ? " room-msg-own" : ""}`;
+        // Per-agent accent from the name hash: same colour in
+        // the bubble edge, avatar and name, every session.
+        row.style.setProperty?.("--agent-hue", String(agentAccentHue(from)));
         if (Number.isFinite(id)) row.dataset.msgId = String(id);
+        const media = normalizeMedia(m.media);
         let quoteHtml = "";
         if (m.reply_to) {
           // Quote only resolves inside the same channel: a room
@@ -4779,11 +5145,18 @@ export function initRoomchat(
           : members.find((x) => x.name === from)?.workRole || "";
         const segments = parseSideChatMarkers(body);
         const hasCard = segments.some((s) => s.kind === "sidechat");
-        row.innerHTML = `<div class="room-msg-head"><strong>${esc(from)}</strong>` +
+        const copyable = messageCopyText(body, media?.name || "");
+        row.innerHTML = `<div class="room-msg-head">` +
+          `<span class="room-msg-avatar" aria-hidden="true">${esc(agentInitials(from))}</span>` +
+          `<strong class="room-msg-name">${esc(from)}</strong>` +
           (workRole ? `<span class="room-work-role">${esc(workRole)}</span>` : "") +
-          `<span>${esc(time)}</span>` +
+          (time ? `<span class="room-msg-time">· ${esc(time)}</span>` : "") +
+          `<span class="room-msg-actions">` +
           (!composerBlockNote()
-            ? `<button class="mini-btn room-reply-btn" type="button">${esc(t("roomReply"))}</button>` : "") + `</div>` +
+            ? `<button class="mini-btn room-reply-btn" type="button">${esc(t("roomReply"))}</button>` : "") +
+          (copyable
+            ? `<button class="mini-btn room-copy-btn" type="button">${esc(t("roomCopyMessage"))}</button>` : "") +
+          `</span></div>` +
           quoteHtml +
           (body && !hasCard
             ? `<div class="room-msg-body">${esc(body)}</div>` : "");
@@ -4808,7 +5181,10 @@ export function initRoomchat(
           renderComposer();
           ($("room-input") as HTMLTextAreaElement).focus();
         });
-        const media = normalizeMedia(m.media);
+        row.querySelector(".room-copy-btn")?.addEventListener("click", () => {
+          void copyText(copyable).then((ok) =>
+            toast(t(ok ? "roomMessageCopied" : "roomCopyFailed")));
+        });
         if (media) {
           row.dataset.mediaId = media.id;
           const mediaBox = document.createElement("div");
@@ -5272,6 +5648,7 @@ export function initRoomchat(
     try { await sendRoomInner(); } finally { sendingRoom = false; }
   }
   async function sendRoomInner() {
+    closeMention();
     const entry = active();
     if (!entry) { status(t("roomNeedRoom")); return; }
     const field = $("room-input") as HTMLTextAreaElement;
@@ -5634,8 +6011,10 @@ export function initRoomchat(
   // ---- agent setup: tick account, copy one instruction -------
   // Musetalk pattern: agents poll `check` on a schedule from
   // inside their own Muse. The app only creates the member and
-  // prepares the one-paste setup text; it never injects into
-  // chats or captures DOM replies (that bridge false-doned live).
+  // prepares the one-paste setup text. Auto-invite (create-room
+  // checklist) may type that exact text into the account's own
+  // main chat, draft-empty only; capturing DOM replies stays
+  // retired (that bridge false-doned live).
   let bridgeMutating: Promise<void> = Promise.resolve();
   const recentByRoom = new Map<string, RoomMessage[]>();
   const bridgeStatus = (m: string) => { $("room-bridge-status").textContent = m; };
@@ -5961,6 +6340,716 @@ export function initRoomchat(
     ($("room-input") as HTMLTextAreaElement).focus();
   });
   renderScenarios();
+
+  // ---- desktop room UI: rail, slim header, drawer, composer ----
+  // Everything below is injected from here (index.html untouched):
+  // a permanent room rail, stacked-avatar header, status strip,
+  // member/task drawer, composer target dropdown + @mention
+  // autocomplete, and the create-room checklist modal. Pure
+  // decisions live in the view-model helpers above.
+  function switchRoom(key: string) {
+    if (!key || key === store.active) return;
+    if (!store.rooms.some((e) => entryKey(e) === key)) return;
+    closeMention();
+    store.active = key;
+    persist();
+    const entry = active();
+    if (entry) markRoomRead(entry);
+    resetRoomView();
+    renderAll();
+    void poll(true);
+  }
+
+  const roomGrid = typeof document.querySelector === "function"
+    ? document.querySelector(".room-grid") : null;
+  if (roomGrid && !document.getElementById("room-rail")) {
+    const rail = document.createElement("aside");
+    rail.id = "room-rail";
+    rail.className = "room-rail";
+    rail.setAttribute("aria-label", t("roomRailTitle"));
+    roomGrid.classList.add("room-grid-rail");
+    roomGrid.prepend(rail);
+    rail.addEventListener("click", (ev) => {
+      const el = ev.target as HTMLElement;
+      if (el.closest("[data-rail-new]")) { openCreateModal(); return; }
+      const btn = el.closest<HTMLButtonElement>("[data-rail-key]");
+      if (btn) switchRoom(btn.dataset.railKey ?? "");
+    });
+  }
+  function renderRoomRail() {
+    const rail = document.getElementById("room-rail");
+    if (!rail) return;
+    const unreadByKey: Record<string, number> = {};
+    for (const e of store.rooms) {
+      unreadByKey[entryKey(e)] =
+        notifyStore.rooms[entryKey(e)]?.unread ?? 0;
+    }
+    const items = roomRailModel(store.rooms, store.active,
+      unreadByKey, memberCounts);
+    const focusedKey = (document.activeElement as HTMLElement | null)
+      ?.dataset?.railKey;
+    rail.setAttribute("aria-label", t("roomRailTitle"));
+    rail.innerHTML =
+      `<div class="room-rail-head"><strong>${esc(t("roomRailTitle"))}</strong>` +
+      `<button class="mini-btn" type="button" data-rail-new="1">${esc(t("roomRailNew"))}</button></div>` +
+      (items.length ? items.map((item) =>
+        `<button class="room-rail-item${item.active ? " active" : ""}" type="button" ` +
+        `data-rail-key="${esc(item.key)}" aria-current="${item.active}" ` +
+        `title="${esc(item.title)}">` +
+        `<span class="room-rail-name">${esc(item.title)}</span>` +
+        `<span class="room-rail-badges">` +
+        (item.memberCount !== null
+          ? `<span class="room-rail-badge room-rail-badge-members" title="${esc(t("roomRailMembers", { count: item.memberCount }))}">👥 ${item.memberCount}</span>` : "") +
+        (item.unreadLabel
+          ? `<span class="room-rail-badge room-rail-badge-unread">${esc(item.unreadLabel)}</span>` : "") +
+        (item.closed
+          ? `<span class="room-rail-badge room-badge-closed">${esc(t("roomClosedBadge"))}</span>` : "") +
+        `</span></button>`).join("")
+        : `<p class="note room-empty-note">${esc(t("roomRailEmpty"))}</p>`);
+    // A poll re-render must not drop keyboard focus mid-tab.
+    if (focusedKey) {
+      // entryKey contains a newline: match by dataset, never by
+      // building a selector string out of it.
+      [...rail.querySelectorAll<HTMLButtonElement>("[data-rail-key]")]
+        .find((b) => b.dataset.railKey === focusedKey)?.focus();
+    }
+  }
+
+  /** Slim header: stacked accent avatars + honest counts, in the
+   *  #room-members line (full names stay in the drawer + titles). */
+  function renderHeadSummary(
+    presenceOf: (m: MemberInfo) => MemberPresence,
+  ) {
+    const box = document.getElementById("room-members");
+    if (!box) return;
+    const live = members.filter((m) => !m.revoked);
+    if (!live.length) { box.innerHTML = ""; return; }
+    const summary = headerPresenceSummary(live.map((m) => ({
+      revoked: false, presence: presenceOf(m),
+    })));
+    const shown = live.slice(0, 6);
+    const stack = shown.map((m) =>
+      `<span class="room-stack-avatar" style="--agent-hue:${agentAccentHue(m.name)}" ` +
+      // presenceOf forces my own seat ready; the raw label would
+      // call me offline in the tooltip while the summary counts
+      // me ready.
+      `title="${esc(`${m.name} · ${presenceOf(m) === "ready" && memberPresence(m) !== "ready" ? t("roomReady") : memberPresenceLabel(m)}`)}">${esc(agentInitials(m.name))}</span>`,
+    ).join("") + (live.length > shown.length
+      ? `<span class="room-stack-avatar room-stack-more">+${live.length - shown.length}</span>` : "");
+    const parts = [t("roomHeadSummary", { count: summary.total })];
+    if (summary.ready) parts.push(t("roomHeadReady", { count: summary.ready }));
+    if (summary.polling) parts.push(t("roomHeadPolling", { count: summary.polling }));
+    if (summary.listening) parts.push(`${memberPresenceMark("listening")} ${summary.listening}`);
+    if (summary.stalled) parts.push(`${memberPresenceMark("stalled")} ${summary.stalled}`);
+    if (summary.online) parts.push(`${memberPresenceMark("online")} ${summary.online}`);
+    if (summary.offline) parts.push(t("roomHeadOffline", { count: summary.offline }));
+    box.innerHTML =
+      `<span class="room-avatar-stack" aria-hidden="true">${stack}</span>` +
+      `<span class="room-head-summary">${esc(parts.join(" · "))}</span>`;
+    box.title = live.map((m) =>
+      `${memberPresenceMark(presenceOf(m))} ${m.name}`).join("   ");
+  }
+
+  // Status strip + member/task drawer behind one header button.
+  // The drawer physically moves the existing member/task cards
+  // (ids + delegated listeners intact) and puts them back on
+  // close, so the side panel and tour targets never duplicate.
+  let drawerOpen = false;
+  const drawerPlaceholders = new Map<string, HTMLElement>();
+  function drawerCard(cls: string): HTMLElement | null {
+    return typeof document.querySelector === "function"
+      ? document.querySelector<HTMLElement>(`.${cls}`) : null;
+  }
+  function setDrawer(open: boolean) {
+    const drawer = document.getElementById("room-member-drawer");
+    const toggle = document.getElementById("room-panel-toggle");
+    if (!drawer || !toggle) return;
+    drawerOpen = open;
+    drawer.classList.toggle("hidden", !open);
+    toggle.setAttribute("aria-expanded", String(open));
+    for (const cls of ["room-card-members", "room-card-tasks"]) {
+      const card = drawerCard(cls);
+      if (!card) continue;
+      if (open) {
+        if (!drawerPlaceholders.has(cls)) {
+          const mark = document.createElement("span");
+          mark.className = "hidden";
+          mark.dataset.drawerPlaceholder = cls;
+          card.before(mark);
+          drawerPlaceholders.set(cls, mark);
+        }
+        drawer.appendChild(card);
+      } else {
+        const mark = drawerPlaceholders.get(cls);
+        if (mark?.isConnected) mark.after(card);
+      }
+    }
+    if (open) {
+      membersSig = ""; tasksSig = "";
+      renderMembers(); renderTasks();
+    }
+  }
+  function renderStatusStrip() {
+    const strip = document.getElementById("room-status-strip");
+    const toggle = document.getElementById("room-panel-toggle");
+    if (toggle) {
+      toggle.textContent = t("roomPanelToggle");
+      toggle.setAttribute("aria-label", t("roomPanelToggle"));
+    }
+    if (!strip) return;
+    const entry = active();
+    const parts: string[] = [
+      t(connState === "ok" ? "roomConnPillOk"
+        : connState === "saved" ? "roomConnPillSaved"
+        : connState === "bad" ? "roomConnPillBad" : "roomConnPillOff"),
+    ];
+    if (entry) {
+      parts.push(t("roomStripMode",
+        { mode: modeLabel(entry.mode).split(" — ")[0] }));
+      if (entry.mode === "chain" && info?.turn) {
+        parts.push(t("roomTurnNow", { name: info.turn }));
+      }
+      if (entry.mode === "single" && info?.designated) {
+        parts.push(t("roomDesignatedNow", { name: info.designated }));
+      }
+      const openTasks = tasks.filter((x) => x.status !== "done").length;
+      if (openTasks) parts.push(t("roomStripTasks", { count: openTasks }));
+      if (isClosed()) parts.push(t("roomStripClosed"));
+      if (schemaOutdated) parts.push(t("roomSchemaOutdated"));
+    }
+    strip.textContent = parts.join(" · ");
+  }
+  {
+    const card = typeof document.querySelector === "function"
+      ? document.querySelector(".room-chat-card") : null;
+    const head = card?.querySelector(".room-chat-head");
+    if (card && head && !document.getElementById("room-status-strip")) {
+      const toggle = document.createElement("button");
+      toggle.id = "room-panel-toggle";
+      toggle.className = "mini-btn room-panel-toggle";
+      toggle.type = "button";
+      toggle.setAttribute("aria-expanded", "false");
+      toggle.setAttribute("aria-controls", "room-member-drawer");
+      toggle.textContent = t("roomPanelToggle");
+      toggle.addEventListener("click", () => setDrawer(!drawerOpen));
+      head.appendChild(toggle);
+      const strip = document.createElement("div");
+      strip.id = "room-status-strip";
+      strip.className = "room-status-strip";
+      strip.setAttribute("role", "status");
+      head.after(strip);
+      const drawer = document.createElement("div");
+      drawer.id = "room-member-drawer";
+      drawer.className = "room-member-drawer hidden";
+      const closeRow = document.createElement("div");
+      closeRow.className = "room-drawer-head";
+      const closeBtn = document.createElement("button");
+      closeBtn.className = "mini-btn";
+      closeBtn.type = "button";
+      closeBtn.textContent = `✕ ${t("roomPanelClose")}`;
+      closeBtn.addEventListener("click", () => {
+        setDrawer(false);
+        document.getElementById("room-panel-toggle")?.focus();
+      });
+      closeRow.appendChild(closeBtn);
+      drawer.appendChild(closeRow);
+      strip.after(drawer);
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && drawerOpen &&
+            document.getElementById("room-create-modal-backdrop")
+              ?.classList.contains("hidden") !== false) {
+          setDrawer(false);
+        }
+      });
+    }
+  }
+
+  // Composer target dropdown: Room / DM peer / @mention in room.
+  // Mention is one-shot (inserts @name, value returns to Room) so
+  // the dropdown never claims a target the send path ignores.
+  let targetSig = "";
+  function renderComposerTarget() {
+    const sel = document.getElementById("room-composer-target") as
+      HTMLSelectElement | null;
+    if (!sel) return;
+    const entry = active();
+    const ch = channelOf(entry);
+    if (ch.kind === "dm") closeMention();
+    const mentionBlocked = !entry || isClosed() ||
+      role() === "observer" || !myCan("canPost");
+    const targets = composerTargets(members, entry?.name ?? "",
+      { myCanDm: myCan("canDm") }).map((x) =>
+        x.kind === "mention" && mentionBlocked
+          ? { ...x, disabled: true } : x);
+    const desired = ch.kind === "dm" ? `dm:${ch.peer}` : "room";
+    const sig = JSON.stringify([targets, desired, getUiLanguage(),
+      entry ? entryKey(entry) : ""]);
+    sel.disabled = !entry;
+    sel.setAttribute("aria-label", t("roomTargetLabel"));
+    sel.title = t("roomTargetLabel");
+    if (sig === targetSig) {
+      if (document.activeElement !== sel && sel.value !== desired) {
+        sel.value = desired;
+      }
+      return;
+    }
+    // Never rebuild under an open dropdown; the next poll after
+    // blur picks the change up.
+    if (document.activeElement === sel) return;
+    targetSig = sig;
+    const label = (x: ComposerTarget) => x.kind === "room"
+      ? t("roomTargetRoom")
+      : x.kind === "dm"
+        ? t(x.reason === "noDm" ? "roomTargetNoDm" : "roomTargetDm",
+            { name: x.name })
+        : t("roomTargetMention", { name: x.name });
+    let html = targets.map((x) =>
+      `<option value="${esc(x.value)}"${x.disabled ? " disabled" : ""}>${esc(label(x))}</option>`,
+    ).join("");
+    if (ch.kind === "dm" &&
+        !targets.some((x) => x.value === desired)) {
+      // Peer left/revoked while the DM is open: the dropdown
+      // still tells the truth about where Send goes.
+      html += `<option value="${esc(desired)}">${esc(t("roomTargetDm", { name: ch.peer }))}</option>`;
+    }
+    sel.innerHTML = html;
+    sel.value = desired;
+  }
+  {
+    const composer = typeof document.querySelector === "function"
+      ? document.querySelector(".room-composer") : null;
+    const field = document.getElementById("room-input");
+    if (composer && field &&
+        !document.getElementById("room-composer-target")) {
+      const sel = document.createElement("select");
+      sel.id = "room-composer-target";
+      sel.className = "room-composer-target";
+      sel.setAttribute("aria-label", t("roomTargetLabel"));
+      composer.insertBefore(sel, field);
+      sel.addEventListener("change", () => {
+        const entry = active();
+        const target = parseComposerTarget(sel.value);
+        if (!entry || !target) { targetSig = ""; renderComposerTarget(); return; }
+        if (target.kind === "room") {
+          if (channelOf(entry).kind !== "room") setChannel(null);
+          else ($("room-input") as HTMLTextAreaElement).focus();
+          return;
+        }
+        if (target.kind === "dm") {
+          const ch = channelOf(entry);
+          if (ch.kind === "dm" && ch.peer === target.peer) {
+            ($("room-input") as HTMLTextAreaElement).focus();
+          } else setChannel(target.peer);
+          return;
+        }
+        // @mention: stay in (or return to) the room channel and
+        // insert the tag; sending still goes through roomchat_post.
+        const member = members.find((m) => m.name === target.name &&
+          !m.revoked && m.role !== "observer");
+        if (!member) { targetSig = ""; renderComposerTarget(); return; }
+        if (channelOf(entry).kind !== "room") setChannel(null);
+        const input = $("room-input") as HTMLTextAreaElement;
+        if (input.disabled) { sel.value = "room"; return; }
+        const tag = `@${target.name}`;
+        if (!new RegExp(`(^|\\s)@${target.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9_-])`)
+            .test(input.value)) {
+          const caret = input.selectionStart ?? input.value.length;
+          const applied = applyMention(input.value, caret, caret,
+            target.name);
+          // applyMention replaces an @token; at a bare caret it
+          // inserts one — add the separating space it cannot see.
+          const before = input.value.slice(0, caret);
+          input.value = before && !/\s$/.test(before)
+            ? `${before} ${applied.text.slice(caret)}`
+            : applied.text;
+          const at = input.value.indexOf(tag, Math.max(0, caret - 1));
+          input.setSelectionRange(at + tag.length + 1,
+            at + tag.length + 1);
+          drafts.set(draftKey(entry, { kind: "room" }), input.value);
+          fitComposer();
+        }
+        sel.value = "room";
+        input.focus();
+      });
+    }
+  }
+
+  // @mention autocomplete popup (room channel only).
+  let mentionState: { items: string[]; index: number;
+    start: number; end: number; query: string } | null = null;
+  function closeMention() {
+    mentionState = null;
+    document.getElementById("room-mention-popup")
+      ?.classList.add("hidden");
+    const field = document.getElementById("room-input");
+    field?.setAttribute("aria-expanded", "false");
+    field?.removeAttribute("aria-activedescendant");
+  }
+  function renderMentionPopup() {
+    const popup = document.getElementById("room-mention-popup");
+    const field = document.getElementById("room-input");
+    if (!popup || !field || !mentionState) return;
+    const entry = active();
+    popup.innerHTML = mentionState.items.map((name, i) => {
+      const member = members.find((m) => m.name === name);
+      const sub = name === "all" ? t("roomMentionAll")
+        : [member?.workRole,
+            member ? memberPresenceLabel(member) : ""]
+            .filter(Boolean).join(" · ");
+      return `<div class="room-mention-item${i === mentionState!.index ? " active" : ""}" ` +
+        `role="option" id="room-mention-opt-${i}" ` +
+        `aria-selected="${i === mentionState!.index}" data-mention="${esc(name)}">` +
+        `<span class="room-stack-avatar" style="--agent-hue:${agentAccentHue(name)}">${esc(agentInitials(name))}</span>` +
+        `<span class="room-mention-name">@${esc(name)}</span>` +
+        (sub ? `<span class="room-mention-sub">${esc(sub)}</span>` : "") +
+        `</div>`;
+    }).join("") +
+      `<div class="room-mention-hint">${esc(t("roomMentionHint"))}</div>`;
+    popup.classList.remove("hidden");
+    field.setAttribute("aria-expanded", "true");
+    field.setAttribute("aria-activedescendant",
+      `room-mention-opt-${mentionState.index}`);
+    void entry;
+  }
+  function updateMention() {
+    const entry = active();
+    const field = $("room-input") as HTMLTextAreaElement;
+    if (!entry || field.disabled || channelOf(entry).kind !== "room") {
+      closeMention();
+      return;
+    }
+    const caret = field.selectionStart ?? field.value.length;
+    const q = mentionQueryAt(field.value, caret);
+    if (!q) { closeMention(); return; }
+    const items = mentionCandidates(members, q.query, entry.name);
+    if (!items.length) { closeMention(); return; }
+    const sameQuery = mentionState?.query === q.query &&
+      mentionState?.start === q.start;
+    mentionState = { items,
+      index: sameQuery
+        ? Math.min(mentionState!.index, items.length - 1) : 0,
+      start: q.start, end: q.end, query: q.query };
+    renderMentionPopup();
+  }
+  function acceptMention() {
+    if (!mentionState) return;
+    const entry = active();
+    const field = $("room-input") as HTMLTextAreaElement;
+    const name = mentionState.items[mentionState.index];
+    const applied = applyMention(field.value, mentionState.start,
+      mentionState.end, name);
+    field.value = applied.text;
+    field.setSelectionRange(applied.caret, applied.caret);
+    if (entry) {
+      drafts.set(draftKey(entry, channelOf(entry)), field.value);
+    }
+    closeMention();
+    fitComposer();
+    field.focus();
+  }
+  {
+    const card = typeof document.querySelector === "function"
+      ? document.querySelector(".room-chat-card") : null;
+    const field = $("room-input") as HTMLTextAreaElement;
+    if (card && !document.getElementById("room-mention-popup")) {
+      const popup = document.createElement("div");
+      popup.id = "room-mention-popup";
+      popup.className = "room-mention-popup hidden";
+      popup.setAttribute("role", "listbox");
+      popup.setAttribute("aria-label", t("roomMentionHint"));
+      popup.addEventListener("mousedown", (ev) => {
+        const item = (ev.target as HTMLElement)
+          .closest<HTMLElement>("[data-mention]");
+        if (!item || !mentionState) return;
+        ev.preventDefault();
+        const idx = mentionState.items.indexOf(item.dataset.mention ?? "");
+        if (idx >= 0) { mentionState.index = idx; acceptMention(); }
+      });
+      card.appendChild(popup);
+      field.setAttribute("aria-controls", "room-mention-popup");
+      field.setAttribute("aria-expanded", "false");
+      field.addEventListener("input", updateMention);
+      field.addEventListener("click", updateMention);
+      field.addEventListener("blur", () => {
+        // Popup mousedown preventDefaults, so a real blur means
+        // the user left the composer.
+        setTimeout(closeMention, 0);
+      });
+      // Capture phase: while the popup is open, Enter/Tab/Arrows
+      // belong to it — never to the send-on-Enter listener.
+      field.addEventListener("keydown", (e) => {
+        if (!mentionState) return;
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault(); e.stopPropagation();
+          const n = mentionState.items.length;
+          mentionState.index = (mentionState.index +
+            (e.key === "ArrowDown" ? 1 : -1) + n) % n;
+          renderMentionPopup();
+        } else if ((e.key === "Enter" || e.key === "Tab") &&
+            !e.isComposing) {
+          e.preventDefault(); e.stopPropagation();
+          acceptMention();
+        } else if (e.key === "Escape") {
+          e.preventDefault(); e.stopPropagation();
+          closeMention();
+        }
+      }, true);
+    }
+  }
+
+  // Create-room modal: title/name/mode + account checklist.
+  // Checked accounts are seated as members, then their setup
+  // texts go to the auto-invite hook (another lane) when present;
+  // otherwise the setup text(s) are copied for one paste each.
+  let createBusy = false;
+  let createOpener: HTMLElement | null = null;
+  function createModalEl(): HTMLElement {
+    let backdrop = document.getElementById("room-create-modal-backdrop");
+    if (backdrop) return backdrop;
+    backdrop = document.createElement("div");
+    backdrop.id = "room-create-modal-backdrop";
+    backdrop.className = "room-modal-backdrop hidden";
+    // Portaled to <body>: an inert #app must never trap it.
+    document.body.appendChild(backdrop);
+    backdrop.addEventListener("click", (ev) => {
+      const el = ev.target as HTMLElement;
+      if (el === backdrop && !createBusy) { closeCreateModal(); return; }
+      if (el.closest("[data-create-cancel]") && !createBusy) {
+        closeCreateModal();
+      } else if (el.closest("[data-create-all]")) {
+        setCreateChecked(true);
+      } else if (el.closest("[data-create-none]")) {
+        setCreateChecked(false);
+      } else if (el.closest("[data-create-submit]")) {
+        void submitCreateModal();
+      }
+    });
+    backdrop.addEventListener("change", (ev) => {
+      if ((ev.target as HTMLElement).closest("[data-create-account]")) {
+        renderCreateCount();
+      }
+    });
+    backdrop.addEventListener("input", (ev) => {
+      if ((ev.target as HTMLElement).id === "room-create-name-input") {
+        renderCreateAccounts(true);
+      }
+    });
+    backdrop.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && !createBusy) {
+        ev.preventDefault();
+        closeCreateModal();
+      } else if (ev.key === "Enter" && !createBusy &&
+          (ev.target as HTMLInputElement).type === "text") {
+        // Text fields only: Enter on a checkbox must never
+        // create a room the user was still configuring.
+        ev.preventDefault();
+        void submitCreateModal();
+      } else if (ev.key === "Tab") {
+        const focusables = [...backdrop.querySelectorAll<HTMLElement>(
+          "button:not(:disabled), input:not(:disabled), select:not(:disabled)")];
+        if (!focusables.length) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (ev.shiftKey && document.activeElement === first) {
+          ev.preventDefault(); last.focus();
+        } else if (!ev.shiftKey && document.activeElement === last) {
+          ev.preventDefault(); first.focus();
+        }
+      }
+    });
+    return backdrop;
+  }
+  function createCheckedIds(): string[] {
+    return [...document.querySelectorAll<HTMLInputElement>(
+      "[data-create-account]:checked")]
+      .map((x) => x.dataset.createAccount ?? "").filter(Boolean);
+  }
+  function setCreateChecked(all: boolean) {
+    document.querySelectorAll<HTMLInputElement>("[data-create-account]")
+      .forEach((box) => { if (!box.disabled) box.checked = all; });
+    renderCreateCount();
+  }
+  function renderCreateCount() {
+    const el = document.getElementById("room-create-count");
+    if (el) {
+      el.textContent = t("roomCreateSelected",
+        { count: createCheckedIds().length });
+    }
+  }
+  function renderCreateAccounts(keepChecked: boolean) {
+    const box = document.getElementById("room-create-accounts");
+    if (!box) return;
+    const ownerName = (document.getElementById(
+      "room-create-name-input") as HTMLInputElement | null)
+      ?.value.trim() ?? "";
+    const before = keepChecked ? new Set(createCheckedIds()) : null;
+    const rows = createRoomAccountRows(getAccounts(), ownerName);
+    box.innerHTML = rows.length ? rows.map((row) =>
+      `<label class="room-create-account${row.duplicate ? " duplicate" : ""}">` +
+      `<input type="checkbox" data-create-account="${esc(row.id)}"` +
+      `${row.duplicate ? " disabled" : ""}` +
+      `${!row.duplicate && (before ? before.has(row.id) : !row.sleeping) ? " checked" : ""}>` +
+      `<span class="room-stack-avatar" style="--agent-hue:${agentAccentHue(row.memberName)}">${esc(agentInitials(row.name))}</span>` +
+      `<span class="room-create-account-name">${esc(row.name)}` +
+      (row.memberName !== row.name
+        ? ` <small>@${esc(row.memberName)}</small>` : "") + `</span>` +
+      (row.sleeping
+        ? `<span class="room-badge">${esc(t("roomCreateSleeping"))}</span>` : "") +
+      (row.duplicate
+        ? `<span class="room-badge">${esc(t("roomCreateDuplicate"))}</span>` : "") +
+      `</label>`).join("")
+      : `<p class="note">${esc(t("roomCreateNoAccounts"))}</p>`;
+    renderCreateCount();
+  }
+  function openCreateModal() {
+    const backdrop = createModalEl();
+    if (!backdrop.classList.contains("hidden")) return;
+    createOpener = document.activeElement as HTMLElement | null;
+    const modeOptions = [...select("room-new-mode").options]
+      .map((o) => `<option value="${esc(o.value)}">${esc(o.textContent ?? o.value)}</option>`)
+      .join("");
+    backdrop.innerHTML =
+      `<div class="room-modal room-create-modal" role="dialog" aria-modal="true" aria-labelledby="room-create-modal-title">` +
+      `<h3 id="room-create-modal-title">${esc(t("roomCreateModalTitle"))}</h3>` +
+      `<label class="field-label" for="room-create-title-input">${esc(t("roomNewTitleLabel"))}</label>` +
+      `<input id="room-create-title-input" type="text" autocomplete="off" maxlength="200" placeholder="${esc(t("roomNewTitlePlaceholder"))}">` +
+      `<label class="field-label" for="room-create-name-input">${esc(t("roomName"))}</label>` +
+      `<input id="room-create-name-input" type="text" autocomplete="off" maxlength="64" placeholder="${esc(t("roomNamePlaceholder"))}">` +
+      `<label class="field-label" for="room-create-mode">${esc(t("roomMode"))}</label>` +
+      `<select id="room-create-mode">${modeOptions}</select>` +
+      `<h4 class="room-subhead">${esc(t("roomCreateAccounts"))}</h4>` +
+      `<p class="note">${esc(t("roomCreateAccountsHint"))}</p>` +
+      `<div class="room-create-tools">` +
+      `<button class="mini-btn" type="button" data-create-all="1">${esc(t("roomSelectAll"))}</button>` +
+      `<button class="mini-btn" type="button" data-create-none="1">${esc(t("roomSelectNone"))}</button>` +
+      `<span id="room-create-count" class="note"></span></div>` +
+      `<div id="room-create-accounts" class="room-create-accounts"></div>` +
+      `<p id="room-create-error" class="room-warn hidden" role="alert"></p>` +
+      `<div class="room-modal-actions">` +
+      `<button class="btn btn-secondary" type="button" data-create-cancel="1">${esc(t("roomCancel"))}</button>` +
+      `<button class="btn btn-primary" type="button" data-create-submit="1">${esc(t("roomCreateAndInvite"))}</button>` +
+      `</div></div>`;
+    (document.getElementById("room-create-title-input") as HTMLInputElement)
+      .value = input("room-new-title").value;
+    (document.getElementById("room-create-name-input") as HTMLInputElement)
+      .value = input("room-new-name").value || store.lastName;
+    (document.getElementById("room-create-mode") as HTMLSelectElement)
+      .value = select("room-new-mode").value;
+    renderCreateAccounts(false);
+    backdrop.classList.remove("hidden");
+    (document.getElementById("room-create-title-input") as HTMLInputElement)
+      .focus();
+  }
+  function closeCreateModal() {
+    document.getElementById("room-create-modal-backdrop")
+      ?.classList.add("hidden");
+    createOpener?.focus?.();
+    createOpener = null;
+  }
+  async function submitCreateModal() {
+    if (createBusy) return;
+    const title = (document.getElementById(
+      "room-create-title-input") as HTMLInputElement).value;
+    const name = (document.getElementById(
+      "room-create-name-input") as HTMLInputElement).value;
+    const mode = (document.getElementById(
+      "room-create-mode") as HTMLSelectElement).value;
+    const rows = createRoomAccountRows(getAccounts(), name.trim());
+    const selected = normalizeCreateSelection(rows, createCheckedIds());
+    const errorBox = document.getElementById("room-create-error");
+    const submit = document.querySelector<HTMLButtonElement>(
+      "[data-create-submit]");
+    createBusy = true;
+    if (submit) {
+      submit.disabled = true;
+      submit.textContent = t("roomWorking");
+    }
+    try {
+      const entry = await createRoomFromForm(title, name, mode);
+      if (!selected.length) { closeCreateModal(); return; }
+      // Seat checked accounts as members (existing bridge flow:
+      // member + invite link + both-active setup). One failure
+      // never blocks the rest; failures are reported by count.
+      const seated: Array<{ id: string; setupText: string }> = [];
+      let seatFailed = 0;
+      await bridgeMutate(async () => {
+        for (const id of selected) {
+          const account = getAccounts().find((x) => x.id === id);
+          if (!account) { seatFailed++; continue; }
+          try {
+            await seatAccount(entry, id);
+          } catch { seatFailed++; continue; }
+          const memberName = bridgeNameFor(entry, account.name, account.id);
+          const link = entry.links[memberName] || "";
+          if (!link) { seatFailed++; continue; }
+          seated.push({ id,
+            setupText: setupInstruction(memberName, link,
+              getUiLanguage(), "both") });
+        }
+      });
+      // Hand setup texts to the auto-invite hook when another
+      // lane provides one; copy whatever it did not deliver.
+      let delivered = 0;
+      let unverified = 0;
+      let needCopy = seated;
+      if (seated.length) {
+        const outcome = await runAutoInvite(window,
+          seated.map((a) => ({ accountId: a.id, text: a.setupText })));
+        delivered = outcome.invited.length;
+        // "not-verified" may already have sent: never offer a
+        // blind re-paste for those, just say so.
+        unverified = outcome.failed
+          .filter((f) => f.code === "not-verified").length;
+        const failedIds = new Set(outcome.failed
+          .filter((f) => f.code !== "not-verified")
+          .map((f) => f.id));
+        needCopy = outcome.status === "no-hook" ? seated
+          : seated.filter((a) => failedIds.has(a.id));
+      }
+      let copied = false;
+      if (needCopy.length) {
+        copied = await copyText(
+          needCopy.map((a) => a.setupText).join("\n\n"));
+      }
+      closeCreateModal();
+      const bits: string[] = [];
+      if (delivered && !needCopy.length) {
+        bits.push(t("roomAutoInviteDone", { count: delivered }));
+      } else if (delivered && copied) {
+        bits.push(t("roomAutoInvitePartial",
+          { done: delivered, count: needCopy.length }));
+      } else if (copied) {
+        bits.push(t("roomAutoInviteFallback",
+          { count: needCopy.length }));
+      } else if (needCopy.length) {
+        if (delivered) {
+          bits.push(t("roomAutoInviteDone", { count: delivered }));
+        }
+        bits.push(t("roomSetupCopyFailed"));
+      }
+      if (unverified) {
+        bits.push(t("roomAutoInviteUnverified", { count: unverified }));
+      }
+      if (seatFailed) {
+        bits.push(t("roomSeatFailed", { count: seatFailed }));
+      }
+      if (bits.length) announce(bits.join(" "));
+      void poll(true);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : friendly(e);
+      if (errorBox) {
+        errorBox.textContent = message;
+        errorBox.classList.remove("hidden");
+      }
+      status(message);
+    } finally {
+      createBusy = false;
+      if (submit?.isConnected) {
+        submit.disabled = false;
+        submit.textContent = t("roomCreateAndInvite");
+      }
+    }
+  }
 
   // ---- broadcast + prompt library (unchanged) -------------------------
   function updateBroadcastCount() {

@@ -217,6 +217,39 @@ interface Snapshot {
   autoApproveLog?: AutoApproveLogEntry[];
 }
 
+/** Auto-invite (desktop backend, src-tauri/src/autoinvite.rs):
+ *  send the exact app-made room setup text into each listed
+ *  account's own main chat. One result per target, in input
+ *  order; `ok` only when the page verified the send. `code` is
+ *  the machine label to localize ("sent", "has-draft",
+ *  "account-sleeping", "route-blocked", "no-composer", "busy",
+ *  "not-verified", …); `message` is English fallback prose and
+ *  never contains invite material. Sleeping accounts are never
+ *  woken, drafts never overwritten, and a "not-verified" result
+ *  must not be auto-retried (it may already have sent). */
+export interface AutoInviteTarget {
+  accountId: string;
+  /** Exact setupInstruction(...) text made for this account. */
+  text: string;
+}
+export interface AutoInviteResult {
+  accountId: string;
+  ok: boolean;
+  code: string;
+  message: string;
+}
+export function autoInviteToAccounts(
+  targets: AutoInviteTarget[],
+): Promise<AutoInviteResult[]> {
+  return invoke<AutoInviteResult[]>("auto_invite_to_accounts", { targets });
+}
+declare global {
+  interface Window {
+    museDeckAutoInvite: typeof autoInviteToAccounts;
+  }
+}
+window.museDeckAutoInvite = autoInviteToAccounts;
+
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 let snapshot: Snapshot | null = null;
