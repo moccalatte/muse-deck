@@ -7219,17 +7219,19 @@ class MainActivity : AppCompatActivity() {
                         room.memberTokens[memberName]
                             .orEmpty().isNotEmpty()
                     val check = CheckBox(this@MainActivity).apply {
-                        text = account.name +
-                            (if (already) {
+                        text = String.format(
+                            Locale.US, "%s%s%s", account.name,
+                            if (already) {
                                 s(" (sudah member)", " (already a member)")
                             } else {
                                 ""
-                            }) +
-                            (if (account.sleeping) {
+                            },
+                            if (account.sleeping) {
                                 s(" (tidur)", " (sleeping)")
                             } else {
                                 ""
-                            })
+                            }
+                        )
                         textSize = 16f
                         setTextColor(ink)
                         minHeight = dp(48)
