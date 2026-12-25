@@ -76,22 +76,44 @@ const STATUS_STRIP_HEIGHT: f64 = 22.0;
 /// header matches the spoofed navigator.language; changing the
 /// language setting therefore needs an app restart to update the
 /// header (the JS-visible language updates immediately).
-#[cfg(target_os = "windows")]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 const WINDOWS_BROWSER_ARGS_BASE: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-quic --webrtc-ip-handling-policy=disable_non_proxied_udp";
 
-#[cfg(target_os = "windows")]
-fn windows_browser_args(language: Option<&str>) -> String {
+/// wry drops `proxy_url()` on Windows once additional browser args
+/// are set (issue #3: account pages bypassed the VPN while the app
+/// showed "VPN connected"), so the forwarder must be passed
+/// explicitly as `--proxy-server` in the shared argument string.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn windows_browser_args(proxy_url: &str, language: Option<&str>) -> String {
+    let base_args = format!("{WINDOWS_BROWSER_ARGS_BASE} --proxy-server={proxy_url}");
     match language {
         Some(lang) => {
             let base = lang.split('-').next().unwrap_or(lang);
             if base == lang {
-                format!("{WINDOWS_BROWSER_ARGS_BASE} --accept-lang={lang}")
+                format!("{base_args} --accept-lang={lang}")
             } else {
-                format!("{WINDOWS_BROWSER_ARGS_BASE} --accept-lang={lang},{base}")
+                format!("{base_args} --accept-lang={lang},{base}")
             }
         }
-        None => WINDOWS_BROWSER_ARGS_BASE.to_string(),
+        None => base_args,
+    }
+}
+
+#[cfg(test)]
+mod windows_browser_args_tests {
+    use super::windows_browser_args;
+
+    #[test]
+    fn proxy_server_always_present() {
+        for lang in [None, Some("en"), Some("en-US"), Some("id-ID")] {
+            let args = windows_browser_args("socks5://127.0.0.1:43123", lang);
+            assert!(
+                args.contains("--proxy-server=socks5://127.0.0.1:43123"),
+                "missing --proxy-server for {lang:?}: {args}"
+            );
+            assert!(args.contains("--disable-quic"));
+        }
     }
 }
 
@@ -7590,7 +7612,7 @@ pub fn run() {
                     .and_then(|id| store.state.profiles.iter().find(|p| &p.id == id));
                 let eff =
                     isolation::effective(&store.state.isolation, &store.state.route, selected);
-                windows_browser_args(eff.language.as_deref())
+                windows_browser_args(&forwarder.proxy_url(), eff.language.as_deref())
             };
             app.manage(AppState {
                 store: Mutex::new(store),

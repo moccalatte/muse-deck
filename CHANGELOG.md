@@ -125,6 +125,13 @@ instead of dead buttons.
 
 ### Connection & fixes
 
+- **Critical Windows proxy fix (issue #3)** — `--proxy-server`
+  is now passed explicitly in the shared WebView2 browser
+  arguments; wry dropped `proxy_url()` when additional args
+  were set, so account pages bypassed the VPN while the app
+  showed "VPN connected". The leak test also probes the IP
+  from inside the webview and flags a mismatch with the route.
+
 - **No VPN/proxy mode (desktop)** — a switch at the top of the
   Accounts panel opens Muse right away on your real connection:
   no VPN, no proxy, no paused fail-closed page. Turning it on

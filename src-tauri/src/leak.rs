@@ -4,11 +4,12 @@
 //! active account webview, so it runs under the same
 //! privacy-isolation script as muse.ai. The exit-IP measurement
 //! itself is done by the backend through the local forwarder —
-//! the exact upstream account traffic uses — never by a fetch
-//! from the page: a browser fetch from a loopback origin can be
-//! served from cache or take a browser-internal path that does
-//! not match the account route, which produced a false LEAK
-//! verdict on a healthy tunnel (v0.3.2 field bug). It shows what
+//! the exact upstream account traffic uses. Since issue #3 the
+//! page ALSO fetches an IP echo from inside the webview itself
+//! (cache: no-store) and flags a leak when the webview-measured
+//! IP differs from the backend/forwarder one — that catches a
+//! webview that never entered the forwarder at all, which the
+//! backend probe alone cannot see. It shows what
 //! a website sees: exit IP (+ approximate
 //! country from a public IP-info service), timezone/offset,
 //! language, geolocation status and WebRTC status, with a plain
@@ -213,6 +214,7 @@ button{margin-top:16px;padding:10px 18px;border:0;border-radius:980px;background
 <tr><td>Route</td><td id="route">…</td></tr>
 <tr><td>Public IP (exit)</td><td id="ip">checking…</td></tr>
 <tr><td>IP location (approx.)</td><td id="iploc">checking…</td></tr>
+<tr><td>Public IP seen by this webview</td><td id="webip">checking…</td></tr>
 <tr><td>Direct IP (for comparison)</td><td id="direct">…</td></tr>
 <tr><td>Timezone presented</td><td id="tz">…</td></tr>
 <tr><td>Timezone offset</td><td id="offset">…</td></tr>
@@ -236,9 +238,10 @@ const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'unknown';
 document.getElementById('tz').textContent = tz + (expectedTz ? ' (expected ' + expectedTz + ')' : '');
 document.getElementById('offset').textContent = 'UTC' + (new Date().getTimezoneOffset() <= 0 ? '+' : '-') + Math.abs(new Date().getTimezoneOffset()/60) + 'h';
 document.getElementById('lang').textContent = navigator.language + ' [' + (navigator.languages||[]).join(', ') + ']';
-let exitIp = null, exitSameAsDirect = false, geoDone = false, rtcDone = false;
+let exitIp = null, exitSameAsDirect = false, webIp = null, webDone = false;
 function verdict() {
   const el = document.getElementById('verdict');
+  if (!webDone) { el.textContent = 'Running checks…'; return; }
   if (!exitIp) { el.textContent = 'Could not check the exit IP. If the route is blocked, that is the fail-closed protection working.'; el.className='warn'; return; }
   if (route === 'direct') {
     if (expectedTz && tz !== expectedTz) { el.textContent = 'Timezone leak: the page presents ' + tz + ' but Privacy isolation should present ' + expectedTz + ' (the selected VPN profile), even with the VPN off.'; el.className='bad'; return; }
@@ -247,6 +250,7 @@ function verdict() {
       : 'Direct route: websites see your real IP and system timezone/language because Privacy isolation is set to System. In Auto mode this never happens.';
     el.className=''; return;
   }
+  if (webIp && exitIp && webIp !== exitIp) { el.textContent = 'LEAK: this webview itself exits from ' + webIp + ' but the app route exits from ' + exitIp + ' — page traffic is bypassing the VPN/proxy.'; el.className='bad'; return; }
   if (directIp && exitSameAsDirect) { el.textContent = 'LEAK: the exit IP equals your direct IP while a VPN/proxy route is selected.'; el.className='bad'; return; }
   if (expectedTz && tz !== expectedTz) { el.textContent = 'IP is routed, but the presented timezone (' + tz + ') does not match the route location (' + expectedTz + '). Check Privacy isolation.'; el.className='warn'; return; }
   el.textContent = 'Matches the route: exit IP differs from direct and the presented timezone fits.';
@@ -263,6 +267,14 @@ fetch('/exit-ip?r=' + Date.now() + '&directIp=' + encodeURIComponent(directIp), 
   document.getElementById('iploc').textContent = d.location || 'unknown';
   verdict();
 }).catch(()=>{ document.getElementById('ip').textContent='check failed'; document.getElementById('iploc').textContent='unknown'; verdict(); });
+// In-webview probe (issue #3): fetch an IP echo from inside this
+// page, so it travels the exact path account pages travel. If the
+// webview bypasses the forwarder, this IP differs from the
+// backend-measured exit above and the verdict flags a leak.
+fetch('https://api.ipify.org?format=json&r=' + Date.now(), {cache: 'no-store'}).then(r=>r.json()).then(d=>{
+  webIp = d.ip || null;
+  document.getElementById('webip').textContent = webIp || 'unknown';
+}).catch(()=>{ document.getElementById('webip').textContent='check failed (blocked route is fail-closed working)'; }).finally(()=>{ webDone = true; verdict(); });
 if (navigator.geolocation) {
   navigator.geolocation.getCurrentPosition(
     p=>{ document.getElementById('geo').textContent = 'shared: ' + p.coords.latitude.toFixed(3) + ', ' + p.coords.longitude.toFixed(3); },
@@ -286,6 +298,13 @@ try {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_probes_ip_inside_webview() {
+        assert!(PAGE_HTML.contains("api.ipify.org"));
+        assert!(PAGE_HTML.contains("webIp !== exitIp"));
+        assert!(PAGE_HTML.contains("cache: 'no-store'"));
+    }
 
     #[test]
     fn verdict_logic() {
