@@ -9,6 +9,40 @@ Exhaustive/release runs re-run the regression scenarios for
 touched and critical surfaces. Verify note:
 `docs/verify.md` (critical-surface checklist + gates).
 
+## 2027-01-01 — Secure-store Add dead, browser takeover spinning (user report)
+
+- Surface: popup/iframe session flows, all platforms + all
+  languages. Severity: high (account/privacy main flow).
+  Report: Android "Toko Aman / Tambahkan" unclickable,
+  takeover live view spins forever. Root cause: navigation
+  policy only knew sign-in IdP popups and external links to
+  the system browser. Session popups opened async after a
+  fetch lost userActivation, so Android rejected popup
+  creation without a gesture (with a misleading VPN toast),
+  desktop denied about:blank placeholders and closed
+  muse.ai popups via auth-return, external session hosts
+  were denied/system-browser (breaking postMessage), the
+  window.open wrapper returned null, https subframes were
+  blocked on Android, meta.ai missing from in-app lists,
+  server popups were invisible orphan pages, and server
+  RTCPeerConnection was undefined.
+- Why missed: popup tests covered sign-in/OAuth/external
+  only; no async session-popup charter (fetch-then-open,
+  about:blank placeholder, external session host, iframe).
+- Fix: session popup/frame lane — recent trusted-click
+  intent in the wrapper, real popup handle in account
+  profile/route, honest host title, https subframes in
+  route (private/LAN denied), meta.ai in-app twins, server
+  popup adoption + RTC restored. Fail-closed route/lock/
+  modal gates unchanged; no new system-browser path.
+- Regression: tests/popup-vault-takeover.test.mjs (red
+  first). Status: fixed, unreleased; physical secure-store
+  + takeover proof pending. Residual: desktop visible-
+  iframe vs hidden-iframe cannot be distinguished in
+  on_navigation, so external desktop iframes stay denied
+  (issue #1); WebTransport/UDP-only takeover remains an
+  architecture limit on TCP-proxy routes.
+
 ## 2027-01-01 — Auto-approve ignored ID browser-upload card (user report)
 
 - Surface: auto-approve, all platforms. Severity: high

@@ -25,6 +25,7 @@ object ExternalLinks {
         "appleid.apple.com",
         "login.microsoftonline.com",
         "meta.com",
+        "meta.ai",
         "instagram.com",
         "metaaiusercontent.com"
     )
@@ -187,7 +188,7 @@ object ExternalLinks {
         return raw
     }
 
-    private fun isPrivateOrLoopbackHost(raw: String): Boolean {
+    fun isPrivateOrLoopbackHost(raw: String): Boolean {
         val host = raw.lowercase().trimEnd('.').trim('[', ']')
         if (host == "localhost" || host.endsWith(".localhost") ||
             host.endsWith(".local") || host.endsWith(".internal")
@@ -248,7 +249,7 @@ object ExternalLinks {
   window.__museDeckExternalLinks = true;
   var IN_APP = ['muse.ai','accounts.google.com','www.google.com',
     'facebook.com','appleid.apple.com','login.microsoftonline.com',
-    'meta.com','instagram.com','metaaiusercontent.com'];
+    'meta.com','meta.ai','instagram.com','metaaiusercontent.com'];
   function isInAppHost(host) {
     host = String(host || '').toLowerCase().replace(/\.+$/, '');
     for (var i = 0; i < IN_APP.length; i++) {
@@ -339,13 +340,24 @@ object ExternalLinks {
     if (!event.isTrusted) return;
     signal(href);
   }, true);
+  var lastTrustedClickAt = 0;
+  document.addEventListener('click', function (event) {
+    if (event.isTrusted) lastTrustedClickAt = Date.now();
+  }, true);
   var nativeOpen = window.open;
   window.open = function (url) {
     if (url) {
       var href = isExternal(String(url));
       if (href) {
-        if (navigator.userActivation && navigator.userActivation.isActive) {
-          signal(href);
+        // Session popup lane (twin of extlink.rs): async
+        // secure-store/takeover opens lose userActivation;
+        // a recent trusted click keeps the real popup
+        // handle in the account profile/route. No recent
+        // intent: refuse, never system browser.
+        if ((navigator.userActivation &&
+            navigator.userActivation.isActive) ||
+            Date.now() - lastTrustedClickAt < 30000) {
+          return nativeOpen.apply(window, arguments);
         }
         return null;
       }

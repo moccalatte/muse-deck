@@ -210,10 +210,11 @@ export class Engine {
       acceptDownloads: true,
       viewport: { width: 1280, height: 800 },
     });
-    // WebRTC UDP would bypass the proxy: block it in-page.
-    await context.addInitScript(() => {
-      try { for (const k of ["RTCPeerConnection","webkitRTCPeerConnection"]) try { Object.defineProperty(window, k, { value: undefined }); } catch {} } catch {}
-    });
+    // WebRTC stays available for voice / takeover live view:
+    // --disable_non_proxied_udp above keeps UDP from bypassing
+    // the route, and deleting RTCPeerConnection outright made
+    // live view spin forever. TCP/TURN-TCP media may exit
+    // direct (same honest DWYOR limit as desktop copy).
     const page = context.pages()[0] || await context.newPage();
     return { context, page };
   }
@@ -267,7 +268,7 @@ export class Engine {
     if (this.contexts.size >= this.maxActive)
       throw new Error(`active-account cap reached (${this.maxActive}) — sleep one first (small-host guard)`);
     const generation = this.generation;
-    const entry = { context: null, page: null, account, state: "launching",
+    const entry = { context: null, page: null, pages: [], account, state: "launching",
       cancelled: false, timer: null, videos: new VideoTracker(), launchPromise: null,
       done: null, doneResolve: null };
     entry.done = new Promise((r) => { entry.doneResolve = r; });
@@ -284,7 +285,8 @@ export class Engine {
         if (entry.state !== "closing") this.#removeEntry(account.id, entry);
         throw new Error("wake cancelled by route change / sleep-all");
       }
-      entry.context = launched.context; entry.page = launched.page; entry.state = "awake";
+      entry.context = launched.context; entry.page = launched.page;
+      entry.pages = [launched.page]; entry.state = "awake";
       const { context, page } = launched;
       context.on("close", () => {
         clearInterval(entry.timer);
@@ -292,7 +294,30 @@ export class Engine {
         // close is removed by sleep() once it has fully waited.
         if (entry.state !== "closing") this.#removeEntry(account.id, entry);
       });
-      page.on("download", async (dl) => {
+      const adoptPage = (pg) => {
+        if (entry.pages.includes(pg)) return;
+        // Popup flood cap: a page spawning windows must not
+        // eat the small host. Keep the account page plus the
+        // newest few popups; older popups close.
+        entry.pages.push(pg);
+        while (entry.pages.length > 4) {
+          const old = entry.pages[1];
+          entry.pages.splice(1, 1);
+          old.close().catch(() => {});
+        }
+        // The newest popup IS the viewer page: secure-store
+        // and browser-takeover popups were invisible before
+        // (screenshot/click stayed on the account page, so
+        // Add looked dead and takeover spun unseen).
+        entry.page = pg;
+        pg.on("close", () => {
+          entry.pages = entry.pages.filter((x) => x !== pg && !x.isClosed());
+          if (entry.page === pg)
+            entry.page = entry.pages[entry.pages.length - 1] || null;
+        });
+        pg.on("download", downloadHandler);
+      };
+      const downloadHandler = async (dl) => {
         try {
           const name = safeDownloadName(dl.suggestedFilename());
           const dir = path.join(this.dataDir, "downloads");
@@ -309,7 +334,9 @@ export class Engine {
           }
           onEvent({ type: "download", accountId: account.id, name, size, path: dest });
         } catch (e) { onEvent({ type: "download-error", accountId: account.id, error: e.message }); }
-      });
+      };
+      page.on("download", downloadHandler);
+      context.on("page", adoptPage);
       await page.goto("https://muse.ai/", { waitUntil: "domcontentloaded", timeout: 60000 })
         .catch((e) => onEvent({ type: "nav-error", accountId: account.id, error: e.message }));
       if (entry.cancelled || this.contexts.get(account.id) !== entry) return; // slept during nav
@@ -402,7 +429,7 @@ export class Engine {
       }
       if (entry.context) await entry.context.close().catch(() => {});
     } finally {
-      entry.context = null; entry.page = null;
+      entry.context = null; entry.page = null; entry.pages = [];
       // Delete only now: removing the entry before close let a
       // wake launch a second Chromium on the same profile while
       // the old context was still shutting down.

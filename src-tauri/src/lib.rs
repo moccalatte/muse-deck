@@ -2391,24 +2391,57 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
                 }
                 state.route_gate.current()
             };
-            // A data:/blob:/about: popup is never a sign-in page:
+            // A data:/blob: popup is never a sign-in page:
             // navigation_allowed lets those schemes load in-app
             // for Space frames, but a popup window carrying one
             // is a phishing surface with our chrome around it.
-            if matches!(url.scheme(), "data" | "blob" | "about") {
+            // about:blank is different: it is the placeholder
+            // an async window.open() is born with before the
+            // page navigates it to the real target (secure
+            // store card, browser takeover live view — user
+            // report 2027-01-01: Add button dead, takeover
+            // spinning). Denying it kills the popup before
+            // the target arrives; the popup navigation
+            // policy below judges that target in full, and
+            // any other about: page stays denied.
+            if matches!(url.scheme(), "data" | "blob") {
                 return NewWindowResponse::Deny;
             }
-            // External new-window targets are denied, never
-            // opened in the system browser: this handler gets
-            // no gesture proof, and page script can reach it
-            // without a click (native window.open recovered
-            // from an iframe, synthetic form target=_blank).
-            // Real user opens are claimed earlier by the
-            // extlink init script, which checks isTrusted /
-            // userActivation and signals with the nonce.
-            if !navigation_allowed(&url) {
+            if url.scheme() == "about"
+                && !matches!(url.path(), "blank" | "srcdoc")
+            {
                 return NewWindowResponse::Deny;
             }
+            // External new-window targets are never opened
+            // in the system browser from here. An https
+            // session popup (secure store / takeover, opened
+            // async after a trusted click — the extlink
+            // wrapper only forwards those with recent intent)
+            // stays in the account profile + proxy route with
+            // its real host in the title; http and private/
+            // loopback targets stay denied.
+            let session_popup = url.scheme() == "about"
+                || url.host_str().is_some_and(|h| {
+                    let h = h.to_ascii_lowercase();
+                    h == "muse.ai" || h.ends_with(".muse.ai")
+                        || h == "meta.ai" || h.ends_with(".meta.ai")
+                })
+                || (url.scheme() == "https"
+                    && !navigation_allowed(&url)
+                    && !url
+                        .host_str()
+                        .is_some_and(extlink::is_private_or_loopback_host));
+            if url.scheme() != "about"
+                && !navigation_allowed(&url)
+                && !session_popup
+            {
+                return NewWindowResponse::Deny;
+            }
+            let popup_title = if session_popup {
+                url.host_str().unwrap_or("Muse").to_string()
+            } else {
+                "Sign in".to_string()
+            };
             // Connector/MCP OAuth popup (issue #5): an authorize
             // URL on a provider host reached here because
             // navigation_allowed keeps it in-app. Its muse.ai
@@ -2463,7 +2496,7 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
                 WebviewUrl::External(url),
             )
             .disable_drag_drop_handler()
-            .title("Sign in")
+            .title(popup_title)
             .inner_size(popup_w.max(320.0), popup_h.max(420.0))
             .user_agent(user_agent())
             .initialization_script(popup_init)
@@ -2499,11 +2532,15 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
                     .map(|h| h == "muse.ai" || h.ends_with(".muse.ai"))
                     .unwrap_or(false)
                 {
-                    if oauth_popup {
-                        // Connector/MCP callback: let it load in
-                        // the popup session; the page closes
-                        // itself / notifies the opener, or the
-                        // user closes the popup.
+                    if oauth_popup || session_popup {
+                        // Session/OAuth callback: let it load in
+                        // the popup; the page closes itself /
+                        // notifies the opener, or the user
+                        // closes the popup. Closing here was
+                        // the auth-return rule killing popups
+                        // that STARTED on muse.ai (vault /
+                        // live view) at their first internal
+                        // navigation.
                         return true;
                     }
                     if let Some(win) = app_close.get_webview_window(&auth_label_for_close) {
@@ -2529,7 +2566,12 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
                 // URLs; denying them silently stalls the login.
                 // Everything stays in the popup on the account
                 // route — nothing leaves to the system browser.
-                if oauth_popup && url.scheme() == "https" {
+                if (oauth_popup || session_popup)
+                    && url.scheme() == "https"
+                    && !url
+                        .host_str()
+                        .is_some_and(extlink::is_private_or_loopback_host)
+                {
                     return true;
                 }
                 navigation_allowed(url)

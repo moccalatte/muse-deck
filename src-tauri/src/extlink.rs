@@ -28,10 +28,12 @@ pub const SIGNAL_PREFIX: &str = "/__muse-deck-external/";
 const IN_APP_HOSTS: &[&str] = &[
     "muse.ai",
     "accounts.google.com",
+    "www.google.com",
     "facebook.com",
     "appleid.apple.com",
     "login.microsoftonline.com",
     "meta.com",
+    "meta.ai",
     "instagram.com",
     "metaaiusercontent.com",
 ];
@@ -209,7 +211,7 @@ pub fn external_target(url: &Url) -> Option<String> {
 
 /// A page must never bounce the system browser at the user's own
 /// machine or LAN (router admin, local services) on the real IP.
-fn is_private_or_loopback_host(host: &str) -> bool {
+pub fn is_private_or_loopback_host(host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     // host_str() brackets IPv6 literals: "[::1]".
     let host = host
@@ -373,9 +375,10 @@ pub fn init_script(nonce: &str) -> String {
   if (window.top !== window.self) return;
   if (window.__museDeckExternalLinks) return;
   window.__museDeckExternalLinks = true;
-  var IN_APP = ['muse.ai','accounts.google.com','facebook.com',
+  var IN_APP = ['muse.ai','accounts.google.com','www.google.com',
+    'facebook.com',
     'appleid.apple.com','login.microsoftonline.com','meta.com',
-    'instagram.com','metaaiusercontent.com'];
+    'meta.ai','instagram.com','metaaiusercontent.com'];
   function isInAppHost(host) {
     host = String(host || '').toLowerCase().replace(/\.+$/, '');
     for (var i = 0; i < IN_APP.length; i++) {
@@ -439,6 +442,15 @@ pub fn init_script(nonce: &str) -> String {
   function signal(href) {
     location.assign('/__muse-deck-external/' + NONCE + '/' + encodeURIComponent(href));
   }
+  var lastTrustedClickAt = 0;
+  document.addEventListener('click', function (event) {
+    if (event.isTrusted) lastTrustedClickAt = Date.now();
+  }, true);
+  function hasRecentIntent() {
+    return (navigator.userActivation &&
+      navigator.userActivation.isActive) ||
+      Date.now() - lastTrustedClickAt < 30000;
+  }
   document.addEventListener('auxclick', function (event) {
     if (event.defaultPrevented || event.button !== 1) return;
     var node = event.target;
@@ -471,10 +483,16 @@ pub fn init_script(nonce: &str) -> String {
     if (url) {
       var href = isExternal(String(url));
       if (href) {
-        // Same forgery guard for script-opened links: no user
-        // activation, no system-browser tab.
-        if (navigator.userActivation && navigator.userActivation.isActive) {
-          signal(href);
+        // Session popup lane: secure-store / takeover opens
+        // are async (fetch first), so userActivation is gone
+        // by window.open time, but the trusted click that
+        // started the flow is recent. Hand the page a real
+        // popup handle in the account profile/route instead
+        // of signalling the system browser (which breaks
+        // postMessage/session) or returning null (spinner).
+        // No recent intent: refuse, never system browser.
+        if (hasRecentIntent()) {
+          return nativeOpen.apply(window, arguments);
         }
         return null;
       }
@@ -496,9 +514,12 @@ pub fn init_script(nonce: &str) -> String {
       var href = this.target === '_blank'
         ? isExternal(this.action || '') : null;
       if (href) {
-        if (navigator.userActivation &&
-            navigator.userActivation.isActive) {
-          signal(href);
+        // Session form popup: keep the POST intact in the
+        // account popup when a trusted click started it;
+        // signalling would turn it into a body-less GET in
+        // the system browser.
+        if (hasRecentIntent()) {
+          return nativeSubmit.apply(this, arguments);
         }
         return;
       }

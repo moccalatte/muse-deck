@@ -106,8 +106,8 @@ ok("Android popup first-nav + main-frame gesture keep OAuth in-app");
 // sign-in close-and-reload interception, and provider hops stay
 // in the popup.
 assert.match(lib, /let oauth_popup = extlink::is_oauth_authorize_url\(&url\)/);
-assert.match(lib, /if oauth_popup \{\s*\/\/ Connector\/MCP callback/);
-assert.match(lib, /if oauth_popup && url\.scheme\(\) == "https" \{\s*return true;/);
+assert.match(lib, /if oauth_popup \|\| session_popup \{\s*\/\/ Session\/OAuth callback/);
+assert.match(lib, /\(oauth_popup \|\| session_popup\)\s*&& url\.scheme\(\) == "https"/);
 ok("desktop OAuth popup callback loads, provider hops stay in popup");
 
 // Plain external links still leave through the signal on both.

@@ -5,6 +5,15 @@ All notable changes to Muse Deck. Release downloads and checksums are on
 
 ## Unreleased
 
+- **Secure-store and browser-takeover popups work.** The
+  "Add" button on the secure-store card and the browser
+  takeover live view opened session popups asynchronously,
+  which the sign-in/external-link policy rejected on every
+  platform (dead button, endless spinner). Session popups
+  now stay in the account profile and route with the real
+  host shown, on desktop, Android, and the headless server
+  editions, in every language.
+
 - **README + release notes tidied.** The README is now a
   short, timeless overview for new users (what it is,
   download, 5 steps, features, FAQ) with no layered

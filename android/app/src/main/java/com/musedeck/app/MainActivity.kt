@@ -713,6 +713,7 @@ class MainActivity : AppCompatActivity() {
     private var popupWebView: WebView? = null
     private var popupAccountId: String? = null
     private var popupLastHost: String? = null
+    private var lastPopupAtMs = 0L
     private val pendingBlobDownloads =
         java.util.concurrent.ConcurrentHashMap<String, PendingBlobDownload>()
     // Download-attribute filenames captured from page clicks: the
@@ -20264,7 +20265,7 @@ class MainActivity : AppCompatActivity() {
     private fun configureWebView(
         web: WebView,
         accountId: String,
-        isPopup: Boolean = false
+        isPopup: Boolean = false,
     ) {
         web.settings.apply {
             javaScriptEnabled = true
@@ -22781,7 +22782,7 @@ class MainActivity : AppCompatActivity() {
 
     private inner class DeckWebViewClient(
         private val accountId: String,
-        private val isPopup: Boolean = false
+        private val isPopup: Boolean = false,
     ) : WebViewClient() {
         private var popupNavigated = false
         // Popup yang dimulai sebagai OAuth authorize penyedia
@@ -22838,9 +22839,31 @@ class MainActivity : AppCompatActivity() {
                 !ExternalLinks.isOAuthAuthorizeUrl(url.toString())
             ) {
                 popupNavigated = true
-                if (!maybeDownloadInApp(accountId, url.toString())) {
-                    openExternal(url)
+                if (maybeDownloadInApp(accountId, url.toString())) {
+                    mainHandler.post { closePopup() }
+                    return true
                 }
+                // Session popup lane: popup https ke host luar
+                // (toko aman / live view, dibuka async sesudah
+                // ketukan tepercaya — wrapper extlink hanya
+                // meneruskan yang ber-intent) tetap di popup
+                // profil + rute akun ini. Melemparnya ke
+                // browser sistem memutus sesi/postMessage dan
+                // mengekspos IP asli; menutupnya membuat
+                // tombol mati. http / host privat tetap
+                // ditolak + dijelaskan, tidak pernah keluar.
+                if (url.scheme == "https" && url.host != null &&
+                    !ExternalLinks.isPrivateOrLoopbackHost(url.host!!)
+                ) {
+                    popupDialog?.setTitle(url.host)
+                    return false
+                }
+                toast(s(
+                    "Popup ke situs luar ditahan: alamatnya " +
+                        "tidak aman untuk dibuka di aplikasi.",
+                    "External popup held: its address is not " +
+                        "safe to open in the app."
+                ))
                 mainHandler.post { closePopup() }
                 return true
             }
@@ -22860,6 +22883,23 @@ class MainActivity : AppCompatActivity() {
                         url.scheme
                     )
                 ) {
+                    // Placeholder popup async: window.open()
+                    // lahir sebagai about:blank lalu script
+                    // menavigasikannya ke URL toko aman/live
+                    // view. Menolaknya membunuh popup sebelum
+                    // target aslinya tiba. Hanya blank/srcdoc,
+                    // hanya popup, rute tetap fail-closed;
+                    // navigasi berikutnya dinilai ulang penuh.
+                    if (isPopup && url.scheme == "about" &&
+                        !routeTrafficBlocked()
+                    ) {
+                        val target = (url.schemeSpecificPart ?: "")
+                            .substringBefore('#')
+                            .substringBefore('?').lowercase()
+                        if (target == "blank" || target == "srcdoc") {
+                            return false
+                        }
+                    }
                     return routeTrafficBlocked() ||
                         !ExternalLinks.allowInAppDocument(
                             url.toString(),
@@ -22877,6 +22917,23 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
             if (isInAppHost(url.host)) return false
+            // Subframe https (iframe toko aman / live view
+            // ambil alih browser / embed lain yang dipilih
+            // halaman Muse sendiri) dimuat di dalam rute
+            // akun: menolaknya membuat kartu mati dan live
+            // view muter selamanya, padahal subresource-nya
+            // toh sudah termuat. Frame utama tetap ketat di
+            // bawah (redirect luar tanpa ketukan ditolak,
+            // tidak menggantikan Muse = anti-phishing),
+            // dan klik tautan di dalam iframe tetap lewat
+            // aturan gesture yang sama.
+            if (request?.isForMainFrame == false &&
+                url.scheme == "https" && !routeTrafficBlocked() &&
+                url.host != null &&
+                !ExternalLinks.isPrivateOrLoopbackHost(url.host!!)
+            ) {
+                return false
+            }
             // OAuth authorize connector/MCP tetap di aplikasi —
             // di popup maupun frame utama, dengan atau tanpa
             // ketukan: melemparnya ke browser sistem memutus
@@ -23030,12 +23087,17 @@ class MainActivity : AppCompatActivity() {
             isUserGesture: Boolean,
             resultMsg: android.os.Message?
         ): Boolean {
-            if (routeTrafficBlocked() || !isUserGesture) {
-                // Fail-closed + gesture: popup kosong yang tidak
-                // bisa dimuat, dan window.open tanpa ketukan
-                // pengguna tidak boleh melempar browser sistem
-                // ke IP asli lewat navigasi pertama popup.
-                // hanya membingungkan; tolak dan jelaskan.
+            if (routeTrafficBlocked()) {
+                // Fail-closed saja yang menahan popup lahir.
+                // Gesture TIDAK disyaratkan: kartu toko aman
+                // dan ambil alih browser membuka popup async
+                // sesudah fetch, jadi isUserGesture=false dan
+                // tombolnya terasa mati / live view muter
+                // selamanya (laporan user 2027-01-01). Popup
+                // tetap di profil + rute akun ini; target
+                // luar tanpa gesture ditolak di navigasi
+                // pertama (lihat shouldOverrideUrlLoading),
+                // tidak pernah dilempar ke browser sistem.
                 toast(
                     s(
                         "Popup ditahan: VPN belum terbukti tersambung " +
@@ -23046,6 +23108,14 @@ class MainActivity : AppCompatActivity() {
                 )
                 return false
             }
+            // Popup hanya dari akun yang sedang tampil: halaman
+            // akun background yang bangun tidak boleh melempar
+            // dialog di atas akun aktif. Flood popup script
+            // juga ditahan (satu popup sah per ketukan/alur).
+            if (accountId != activeAccountId) return false
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            if (nowMs - lastPopupAtMs < 1_000L) return false
+            lastPopupAtMs = nowMs
             val transport = resultMsg?.obj as? WebView.WebViewTransport
                 ?: return false
             // Popup auth (Google/Facebook/Apple) di profil akun yang sama.
@@ -31350,6 +31420,7 @@ class MainActivity : AppCompatActivity() {
             "appleid.apple.com",
             "login.microsoftonline.com",
             "meta.com",
+            "meta.ai",
             "instagram.com",
             "metaaiusercontent.com"
         )
