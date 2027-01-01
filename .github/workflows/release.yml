@@ -311,7 +311,7 @@ jobs:
           ls MuseDeck-*-android.apk
           # Windows ARM64 + Linux rpm wajib ada mulai rilis
           # berikutnya; gagal keras daripada diam-diam hilang.
-          ls *_arm64-setup.exe *_x86_64.rpm *_aarch64.rpm
+          ls *_arm64-setup.exe *.x86_64.rpm *.aarch64.rpm
           # Slim/Full headless wajib ikut rilis yang sama.
           ls MuseDeck-*-server-slim-linux-amd64.tar.gz \
              MuseDeck-*-server-full-linux-amd64.tar.gz

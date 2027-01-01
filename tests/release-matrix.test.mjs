@@ -32,7 +32,7 @@ ok("ci+release matrix carries windows-arm64 and linux rpm x2");
 
 const rel = read(".github/workflows/release.yml");
 assert.ok(
-  rel.includes("ls *_arm64-setup.exe *_x86_64.rpm *_aarch64.rpm"),
+  rel.includes("ls *_arm64-setup.exe *.x86_64.rpm *.aarch64.rpm"),
   "release hard-asserts the new assets before checksums",
 );
 ok("release page cannot silently drop the new assets");

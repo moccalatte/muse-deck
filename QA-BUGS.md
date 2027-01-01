@@ -1241,3 +1241,16 @@ touched and critical surfaces. Verify note:
   re-verified by diff review. Version-string tests updated
   to 0.5.7 (announcement, whatsnew, fullscreen chrome,
   video ledger, voice/README, qa regressions).
+
+- Release run 53159988900 failure (all builds green,
+  release job red): hard assert `ls *_x86_64.rpm` never
+  matches Tauri's real rpm name
+  `Muse.Deck-0.5.7-1.x86_64.rpm` (dash + release number +
+  dot arch). Why missed: assert pattern invented from deb
+  naming; CI uploaded rpm artifacts but nobody listed the
+  artifact names, and the contract test pinned the invented
+  pattern instead of the real filename (updater test had
+  the real name all along). Fix: assert `*.x86_64.rpm
+  *.aarch64.rpm`, docs/README/notes/template name the real
+  files, release-matrix test pins the real pattern. Tag
+  moved before any release page existed.
