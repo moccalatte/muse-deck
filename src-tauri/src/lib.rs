@@ -2407,9 +2407,7 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
             if matches!(url.scheme(), "data" | "blob") {
                 return NewWindowResponse::Deny;
             }
-            if url.scheme() == "about"
-                && !matches!(url.path(), "blank" | "srcdoc")
-            {
+            if url.scheme() == "about" && !matches!(url.path(), "blank" | "srcdoc") {
                 return NewWindowResponse::Deny;
             }
             // External new-window targets are never opened
@@ -2423,18 +2421,17 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
             let session_popup = url.scheme() == "about"
                 || url.host_str().is_some_and(|h| {
                     let h = h.to_ascii_lowercase();
-                    h == "muse.ai" || h.ends_with(".muse.ai")
-                        || h == "meta.ai" || h.ends_with(".meta.ai")
+                    h == "muse.ai"
+                        || h.ends_with(".muse.ai")
+                        || h == "meta.ai"
+                        || h.ends_with(".meta.ai")
                 })
                 || (url.scheme() == "https"
                     && !navigation_allowed(&url)
                     && !url
                         .host_str()
                         .is_some_and(extlink::is_private_or_loopback_host));
-            if url.scheme() != "about"
-                && !navigation_allowed(&url)
-                && !session_popup
-            {
+            if url.scheme() != "about" && !navigation_allowed(&url) && !session_popup {
                 return NewWindowResponse::Deny;
             }
             let popup_title = if session_popup {
