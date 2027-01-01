@@ -3,6 +3,27 @@
 All notable changes to Muse Deck. Release downloads and checksums are on
 [GitHub Releases](https://github.com/moccalatte/muse-deck/releases).
 
+## v0.5.8
+
+- **WireGuard config always routes the full tunnel
+  (.conf.txt leak fix).** A `.conf` — including a
+  `.conf.txt` renamed by a download/chat app — is judged by
+  content on every platform, and the runtime now forces
+  `AllowedIPs = 0.0.0.0/0, ::/0` on desktop and the
+  headless server too (Android already did): a split,
+  IPv4-only, IPv6-only, or two-halves scope in the file is
+  widened instead of kept, so traffic outside the file's
+  scope can no longer fail or fall through by family while
+  the exit-IP proof passes. The server editions gained the
+  strict desktop/Android parser: raw config text never
+  reaches wireproxy, dangerous/unknown keys and sections
+  are rejected, per-app keys are stripped, and DNS keeps
+  only usable in-tunnel resolvers (injected otherwise) so
+  it can never fall back to the host resolver. Android's
+  suggested profile name strips stacked `.conf.txt`
+  extensions; `ListenPort = 0` (random) is accepted and
+  omitted everywhere. Existing profiles keep working.
+
 ## v0.5.7
 
 - **Secure-store and browser-takeover popups work.** The

@@ -1,6 +1,7 @@
 // Pure helpers for the headless server editions (Slim + Full).
 // No I/O here so every rule is unit-testable without a browser.
 import { createHash, timingSafeEqual } from "node:crypto";
+import { isIP } from "node:net";
 
 export const EDITIONS = ["slim", "full"];
 export function editionOf(env = process.env) {
@@ -32,6 +33,266 @@ export function sanitizeName(raw) {
   return name || null;
 }
 
+/** Strict WireGuard .conf parser + wireproxy runtime builder.
+ *  Desktop (wgconf.rs) / Android (WgConf.kt) twin: the file
+ *  extension never matters (.conf.txt content is judged by
+ *  content), unknown/dangerous keys and sections are rejected,
+ *  per-app keys are stripped, and the runtime config is built
+ *  from parsed fields only — raw file text never reaches
+ *  wireproxy. Routing scope is forced to the full tunnel in
+ *  both families whatever AllowedIPs the file carries (split,
+ *  v4-only, v6-only, two-halves): the file does not get to
+ *  choose what bypasses the tunnel. DNS keeps only usable
+ *  IP-literal resolvers (provider in-tunnel private/CGNAT/ULA
+ *  included); hostname/loopback/link-local/family-mismatched
+ *  entries are dropped and a public resolver is injected when
+ *  nothing usable remains, so wireproxy can never fall back
+ *  to the host resolver. Errors never contain key values. */
+const WG_INTERFACE_KEYS = new Set(["privatekey", "address", "dns", "mtu", "listenport"]);
+const WG_PEER_KEYS = new Set(["publickey", "presharedkey", "allowedips", "endpoint", "persistentkeepalive"]);
+const WG_DANGEROUS_KEYS = new Set(["preup", "postup", "predown", "postdown", "table", "saveconfig"]);
+const WG_STRIPPED_KEYS = new Set(["includedapplications", "excludedapplications"]);
+
+function wgError(msg) { throw new Error(msg); }
+function isValidWgKey(v) {
+  const s = String(v).trim();
+  return /^[A-Za-z0-9+/]{43}=$/.test(s)
+    && Buffer.from(s, "base64").length === 32;
+}
+function isHostname(s) {
+  const h = s.endsWith(".") ? s.slice(0, -1) : s;
+  return h.length > 0 && h.length <= 253 && h.split(".").every((label) =>
+    label.length >= 1 && label.length <= 63
+    && !label.startsWith("-") && !label.endsWith("-")
+    && /^[A-Za-z0-9-]+$/.test(label));
+}
+function parseCidrList(value, field) {
+  const items = String(value).split(",").map((x) => x.trim()).filter(Boolean);
+  if (!items.length) wgError(`${field} is empty.`);
+  return items.map((item) => {
+    const slash = item.lastIndexOf("/");
+    const addr = slash === -1 ? item : item.slice(0, slash);
+    const family = isIP(addr);
+    if (!family) wgError(`${field} "${item}" is not a valid IP/CIDR address.`);
+    const max = family === 6 ? 128 : 32;
+    let prefix = max;
+    if (slash !== -1) {
+      const text = item.slice(slash + 1);
+      if (!/^\d{1,3}$/.test(text)) wgError(`${field} "${item}" has a non-numeric prefix.`);
+      prefix = Number(text);
+      if (prefix > max) wgError(`${field} "${item}" is not a valid IP/CIDR address.`);
+    }
+    return `${addr}/${prefix}`;
+  });
+}
+function parseWgEndpoint(value) {
+  const v = String(value).trim();
+  let host, portText;
+  if (v.startsWith("[")) {
+    const close = v.indexOf("]");
+    if (close === -1 || v[close + 1] !== ":")
+      wgError("IPv6 endpoint must look like [address]:port.");
+    host = v.slice(1, close);
+    portText = v.slice(close + 2);
+    if (isIP(host) !== 6) wgError("The IPv6 address in Endpoint is not valid.");
+  } else {
+    const idx = v.lastIndexOf(":");
+    if (idx === -1)
+      wgError("Endpoint must look like host:port (example: au-syd.example.com:443).");
+    host = v.slice(0, idx);
+    portText = v.slice(idx + 1);
+    if (isIP(host) !== 4 && !isHostname(host))
+      wgError(`Endpoint host "${host}" is not valid.`);
+  }
+  if (!/^\d{1,5}$/.test(portText)) wgError("Endpoint port is not a number.");
+  const port = Number(portText);
+  if (port < 1 || port > 65535) wgError("Endpoint port is outside 1-65535.");
+  return { host, port, raw: v };
+}
+
+export function parseWireguardConf(text) {
+  const rawText = String(text ?? "");
+  if (!rawText.trim()) wgError("The config file is empty.");
+  if (rawText.length > 64 * 1024) wgError("The config file is too large (max 64 KB).");
+  const lower = rawText.toLowerCase();
+  const ovpn = lower.split(/\r?\n/).map((l) => l.trim()).some((l) =>
+    l === "client" || l.startsWith("dev tun") || l.startsWith("dev tap")
+    || l.startsWith("remote ") || l.startsWith("auth-user-pass")
+    || l === "<ca>" || l === "<cert>" || l === "<key>"
+    || l.startsWith("proto udp") || l.startsWith("proto tcp")
+    || l.startsWith("cipher ") || l === "nobind" || l === "persist-key");
+  if (ovpn && !lower.includes("[interface]"))
+    wgError("That is an OpenVPN config (.ovpn), not WireGuard. Muse Deck only supports WireGuard: generate/download a WireGuard .conf from your provider, then import that file.");
+
+  const interfaces = [], peers = [];
+  let current = null;
+  const body = rawText.replace(/^\uFEFF/, "");
+  body.split(/\r?\n/).forEach((rawLine, i) => {
+    const raw = rawLine.split(" #")[0].split(" ;")[0].trim();
+    if (!raw || raw.startsWith("#") || raw.startsWith(";")) return;
+    const sec = raw.match(/^\[([A-Za-z]+)\]$/);
+    if (sec) {
+      const name = sec[1].toLowerCase();
+      if (name === "interface") { current = new Map(); interfaces.push(current); }
+      else if (name === "peer") { current = new Map(); peers.push(current); }
+      else wgError(`Section [${sec[1]}] is not recognized. A WireGuard config only has [Interface] and [Peer].`);
+      return;
+    }
+    const eq = raw.indexOf("=");
+    if (eq === -1 || !current)
+      wgError(`Line ${i + 1} is not a "Key = value" line inside [Interface]/[Peer].`);
+    const key = raw.slice(0, eq).trim().toLowerCase();
+    const value = raw.slice(eq + 1).trim();
+    if (WG_DANGEROUS_KEYS.has(key))
+      wgError(`"${key}" is rejected for safety (script/routing commands must not be embedded in a config).`);
+    if (WG_STRIPPED_KEYS.has(key)) return;
+    if (current.has(key)) wgError(`Key "${key}" appears twice in one section.`);
+    current.set(key, value);
+  });
+  if (interfaces.length !== 1) wgError("The config must have exactly one [Interface] section.");
+  if (peers.length !== 1) wgError("The config must have exactly one [Peer] section (one location per profile).");
+  const iface = interfaces[0], peer = peers[0];
+  for (const k of iface.keys())
+    if (!WG_INTERFACE_KEYS.has(k)) wgError(`Key "${k}" in [Interface] is not recognized and is rejected.`);
+  for (const k of peer.keys())
+    if (!WG_PEER_KEYS.has(k)) wgError(`Key "${k}" in [Peer] is not recognized and is rejected.`);
+
+  const privateKey = iface.get("privatekey");
+  if (!privateKey) wgError("[Interface] has no PrivateKey.");
+  if (!isValidWgKey(privateKey)) {
+    const pk = privateKey.toLowerCase();
+    if (privateKey.includes("<") || privateKey.includes(">")
+      || pk.includes("your") || pk.includes("replace")
+      || pk.includes("placeholder") || pk.includes("privatekey"))
+      wgError("PrivateKey is a placeholder, not a real key. Generate a key pair in your provider's WireGuard setup first, then download and import the .conf again.");
+    wgError("PrivateKey is not valid (must be 44-character base64, 32 bytes). Make sure the .conf file is complete and unmodified.");
+  }
+  if (!iface.get("address")) wgError("[Interface] has no Address.");
+  const address = parseCidrList(iface.get("address"), "Address");
+  const dns = [];
+  if (iface.get("dns")) {
+    for (const d of iface.get("dns").split(",").map((x) => x.trim()).filter(Boolean)) {
+      if (!isIP(d) && !isHostname(d)) wgError(`DNS "${d}" is not valid.`);
+      dns.push(d);
+    }
+  }
+  let mtu = null;
+  if (iface.get("mtu") !== undefined) {
+    const v = Number(iface.get("mtu"));
+    if (!Number.isInteger(v) || v < 576 || v > 9000)
+      wgError("MTU must be a number between 576 and 9000.");
+    mtu = v;
+  }
+  let listenPort = null;
+  if (iface.get("listenport") !== undefined) {
+    const v = Number(iface.get("listenport"));
+    if (!Number.isInteger(v) || v < 0 || v > 65535)
+      wgError("ListenPort must be a number between 0 and 65535.");
+    listenPort = v === 0 ? null : v; // 0 = random port, omit
+  }
+  const publicKey = peer.get("publickey");
+  if (!publicKey) wgError("[Peer] has no PublicKey.");
+  if (!isValidWgKey(publicKey))
+    wgError("PublicKey is not valid (must be 44-character base64, 32 bytes).");
+  let presharedKey = null;
+  if (peer.get("presharedkey") !== undefined) {
+    if (!isValidWgKey(peer.get("presharedkey")))
+      wgError("PresharedKey is not valid (must be 44-character base64, 32 bytes).");
+    presharedKey = peer.get("presharedkey").trim();
+  }
+  if (!peer.get("endpoint")) wgError("[Peer] has no Endpoint (the VPN server address).");
+  const endpoint = parseWgEndpoint(peer.get("endpoint"));
+  if (!peer.get("allowedips")) wgError("[Peer] has no AllowedIPs.");
+  const allowedIps = parseCidrList(peer.get("allowedips"), "AllowedIPs");
+  let persistentKeepalive = 25;
+  if (peer.get("persistentkeepalive") !== undefined) {
+    const v = Number(peer.get("persistentkeepalive"));
+    if (!Number.isInteger(v) || v < 0 || v > 65535)
+      wgError("PersistentKeepalive must be a number between 0 and 65535.");
+    persistentKeepalive = v;
+  }
+  return {
+    iface: { privateKey: privateKey.trim(), address, dns, mtu, listenPort },
+    peer: { publicKey: publicKey.trim(), presharedKey, endpoint, allowedIps, persistentKeepalive },
+  };
+}
+
+function expandIpv6Groups(v) {
+  let s = v.toLowerCase();
+  if (s.includes(".")) {
+    const tail = s.slice(s.lastIndexOf(":") + 1);
+    if (isIP(tail) !== 4) return null;
+    const o = tail.split(".").map(Number);
+    s = `${s.slice(0, s.lastIndexOf(":"))}:${(((o[0] << 8) | o[1]).toString(16))}:${(((o[2] << 8) | o[3]).toString(16))}`;
+  }
+  const groups = (part) => part === "" ? []
+    : part.split(":").map((g) => /^[0-9a-f]{1,4}$/.test(g) ? parseInt(g, 16) : NaN);
+  const halves = s.split("::");
+  let expanded;
+  if (halves.length === 1) expanded = groups(halves[0]);
+  else if (halves.length === 2) {
+    const left = groups(halves[0]), right = groups(halves[1]);
+    if (left.length + right.length >= 8) return null;
+    expanded = [...left, ...Array(8 - left.length - right.length).fill(0), ...right];
+  } else return null;
+  return expanded.length === 8 && expanded.every(Number.isFinite) ? expanded : null;
+}
+function usableResolver(ip) {
+  const family = isIP(ip);
+  if (family === 4) {
+    const o = ip.split(".").map(Number);
+    return o[0] !== 127 && ip !== "0.0.0.0"
+      && !(o[0] === 169 && o[1] === 254)
+      && !(o[0] >= 224 && o[0] <= 239)
+      && ip !== "255.255.255.255"
+      && !ip.startsWith("192.0.2.") && !ip.startsWith("198.51.100.")
+      && !ip.startsWith("203.0.113.");
+  }
+  if (family !== 6) return false;
+  const g = expandIpv6Groups(ip);
+  if (!g) return false;
+  if (g.every((x) => x === 0)) return false;
+  if (g.slice(0, 7).every((x) => x === 0) && g[7] === 1) return false;
+  if (g[0] >= 0xfe80 && g[0] <= 0xfebf) return false;
+  if (g[0] >= 0xff00) return false;
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return false;
+  if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff)
+    return usableResolver(`${g[6] >> 8}.${g[6] & 0xff}.${g[7] >> 8}.${g[7] & 0xff}`);
+  return true;
+}
+
+/** Build the wireproxy runtime config from parsed fields only.
+ *  `socksBind` is the loopback bind the engine picked. The
+ *  result contains the private key: write 0600, never log. */
+export function buildWireproxyConf(confText, socksBind) {
+  if (!/^127\.0\.0\.1:\d{1,5}$/.test(String(socksBind || "")))
+    wgError("Local SOCKS5 bind is not valid.");
+  const parsed = parseWireguardConf(confText);
+  const hasV4 = parsed.iface.address.some((a) => !a.includes(":"));
+  const hasV6 = parsed.iface.address.some((a) => a.includes(":"));
+  const usableDns = parsed.iface.dns.filter((d) =>
+    usableResolver(d) && (d.includes(":") ? hasV6 : hasV4));
+  const lines = [
+    "[Interface]",
+    `Address = ${parsed.iface.address.join(", ")}`,
+    `PrivateKey = ${parsed.iface.privateKey}`,
+    `DNS = ${usableDns.length ? usableDns.join(", ")
+      : hasV4 ? "1.1.1.1" : "2606:4700:4700::1111"}`,
+  ];
+  if (parsed.iface.mtu) lines.push(`MTU = ${parsed.iface.mtu}`);
+  if (parsed.iface.listenPort) lines.push(`ListenPort = ${parsed.iface.listenPort}`);
+  lines.push("CheckAlive = 1.1.1.1", "CheckAliveInterval = 15", "", "[Peer]",
+    `PublicKey = ${parsed.peer.publicKey}`);
+  if (parsed.peer.presharedKey)
+    lines.push(`PresharedKey = ${parsed.peer.presharedKey}`);
+  // Forced full tunnel, both families: see parseWireguardConf.
+  lines.push("AllowedIPs = 0.0.0.0/0, ::/0",
+    `Endpoint = ${parsed.peer.endpoint.raw}`,
+    `PersistentKeepalive = ${parsed.peer.persistentKeepalive}`,
+    "", "[Socks5]", `BindAddress = ${socksBind}`, "");
+  return lines.join("\n");
+}
+
 /** Route config. Default is fail-closed: no route chosen yet means
  *  accounts stay blocked, never silently direct. Direct is an
  *  explicit opt-in (the no-VPN mode), like the desktop app. */
@@ -48,14 +309,13 @@ export function normalizeRoute(raw) {
   }
   if (raw.mode === "wireguard") {
     const conf = String(raw.conf || "");
-    // OpenVPN check FIRST: an .ovpn pasted here must get the
-    // OpenVPN message, not a generic "incomplete" (the old order
-    // made this branch unreachable).
-    if (/^\s*(client|remote|proto|dev\s+tun|auth-user-pass)\b/m.test(conf)
-        && !/\[Interface\]/i.test(conf))
-      return { mode: "blocked", error: "that is an OpenVPN (.ovpn) config — Muse Deck routes WireGuard only; generate a WireGuard key pair / .conf at your provider instead" };
-    if (!/\[Interface\]/i.test(conf) || !/PrivateKey\s*=/i.test(conf) || !/\[Peer\]/i.test(conf))
-      return { mode: "blocked", error: "WireGuard .conf incomplete (need [Interface] PrivateKey + [Peer])" };
+    // Strict parse at normalize time (desktop/Android twin):
+    // a split-tunnel, dangerous-key, unknown-section or
+    // otherwise damaged .conf/.conf.txt is blocked here with a
+    // plain reason, never stored as a live route and never
+    // forwarded raw to wireproxy.
+    try { parseWireguardConf(conf); }
+    catch (e) { return { mode: "blocked", error: e.message }; }
     return { mode: "wireguard", conf };
   }
   if (raw.mode === "blocked" || raw.mode === undefined) return { mode: "blocked" };

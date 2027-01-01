@@ -11,7 +11,12 @@
 // without the app: tests/whatsnew.test.mjs.
 
 /** Release whose features the current What's-new tour describes.
- *  v0.5.7: Android weekly token + bonus row, bulk media
+ *  v0.5.8: WireGuard .conf/.conf.txt imports always route
+ *  the full tunnel in both families on desktop, Android and
+ *  the headless server (the file's AllowedIPs scope is
+ *  widened, DNS can never fall back to the host resolver,
+ *  damaged configs are refused loudly). On top of v0.5.7:
+ *  Android weekly token + bonus row, bulk media
  *  attach, video baseline settle (no false clips from staged
  *  history), rooms open at first unread, auto-approve sees
  *  the unmarked Allow once / Izinkan sekali trio,
@@ -33,7 +38,7 @@
  *  and Room (Supabase setup, replies/scenarios, notifications)
  *  — plus the stability/privacy audit. The tour steps live in
  *  main.ts (WHATS_NEW_STEPS); keep them in sync with this note. */
-export const WHATS_NEW_VERSION = "0.5.7";
+export const WHATS_NEW_VERSION = "0.5.8";
 
 /** Compare dotted numeric versions: -1, 0 or 1. Non-numeric or
  *  missing parts count as 0, so a damaged stored value can never

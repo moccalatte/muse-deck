@@ -318,6 +318,26 @@ class WgConfTest {
     }
 
     @Test
+    fun `nama profil dari file conf txt dibersihkan`() {
+        // .conf.txt leak follow-up: stacked extensions must
+        // not bury the location token in the suggested name.
+        assertEquals("NL-FREE", profileNameFromFileName("NL-FREE.conf.txt"))
+        assertEquals("NL-FREE", profileNameFromFileName("NL-FREE.CONF.TXT"))
+        assertEquals("sg", profileNameFromFileName("sg.conf"))
+        assertEquals("sg", profileNameFromFileName("sg.txt"))
+        assertEquals("sg", profileNameFromFileName("sg.conf.conf"))
+        assertEquals("My VPN", profileNameFromFileName("My VPN"))
+        assertEquals(null, profileNameFromFileName(".conf.txt"))
+        assertEquals(null, profileNameFromFileName(null))
+        // ListenPort = 0 (random) is omitted from the runtime.
+        val runtime = WgConfParser.buildRuntimeConf(
+            WgConfParser.parse(validConf(extraInterface = "ListenPort = 0")),
+            "com.musedeck.app"
+        )
+        assertFalse(runtime.contains("ListenPort"))
+    }
+
+    @Test
     fun `sanitasi nama akun dan profil`() {
         assertEquals("Akun 1", sanitizeName("  Akun   1  "))
         assertEquals("etc passwd", sanitizeName("../../etc/passwd"))

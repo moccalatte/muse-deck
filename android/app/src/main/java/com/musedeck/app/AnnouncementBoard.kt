@@ -1,7 +1,7 @@
 package com.musedeck.app
 
 /**
- * Papan pengumuman v0.5.7 (announcement board).
+ * Papan pengumuman v0.5.8 (announcement board).
  *
  * Sengaja TIDAK digerbangi penanda "sudah dilihat" tersimpan
  * (beda dengan tour "Yang baru" di UiLanguage.kt): papan tampil
@@ -14,7 +14,7 @@ package com.musedeck.app
  * desktop: src/announcement.ts + copy di src/i18n.ts — id dan
  * isi jaga tetap sinkron (tests/announcement-board.test.mjs).
  */
-const val ANNOUNCEMENT_VERSION = "0.5.7"
+const val ANNOUNCEMENT_VERSION = "0.5.8"
 
 /** Tautan gabung komunitas, dibuka di browser sistem. */
 const val ANNOUNCEMENT_JOIN_URL = "https://lynk.id/morphosis"
@@ -35,6 +35,20 @@ data class AnnouncementSection(
 )
 
 val ANNOUNCEMENT_SECTIONS: List<AnnouncementSection> = listOf(
+    AnnouncementSection(
+        id = "v058",
+        titleId = "Baru & diperbaiki di v0.5.8",
+        titleEn = "New & fixed in v0.5.8",
+        items = listOf(
+            AnnouncementItem(
+                id = "vpn-full-tunnel",
+                titleId = "Config VPN selalu full tunnel",
+                titleEn = "VPN config always routes the full tunnel",
+                bodyId = "File .conf WireGuard — termasuk .conf.txt yang diganti namanya oleh aplikasi unduhan/chat — sekarang selalu mengalirkan full tunnel di IPv4 dan IPv6, di desktop, Android, dan edisi server headless Slim & Full. Sebelumnya, file yang AllowedIPs-nya hanya mencakup sebagian trafik (split tunnel, IPv4 saja, atau IPv6 saja) mempertahankan cakupan itu di desktop dan server, jadi trafik di luarnya bisa gagal atau lolos menurut keluarga IP sementara bukti IP keluar tetap lolos — laporan tes kebocoran itu. Sekarang Muse Deck melebarkan cakupannya sendiri, menjaga DNS tetap di dalam tunnel (tidak pernah resolver koneksi aslimu), membuang kunci per-aplikasi dari file, dan menolak config rusak/salah dengan alasan yang jelas. Profil lamamu tetap jalan; tidak perlu impor ulang.",
+                bodyEn = "A WireGuard .conf — including a .conf.txt renamed by a download or chat app — now always routes the full tunnel in both IPv4 and IPv6, on desktop, Android, and the headless Slim & Full server editions. Before, a file whose AllowedIPs only covered part of your traffic (split tunnel, IPv4-only, or IPv6-only) kept that scope on desktop and the server, so traffic outside it could fail or fall through by family while the exit-IP proof still passed — the leak-test report. Muse Deck now widens the scope itself, keeps DNS inside the tunnel (never your real connection's resolver), strips per-app keys from the file, and refuses a damaged or wrong config with a plain reason. Your existing profiles keep working; nothing to re-import."
+            )
+        )
+    ),
     AnnouncementSection(
         id = "v057",
         titleId = "Baru & diperbaiki di v0.5.7",

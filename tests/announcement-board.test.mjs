@@ -1,4 +1,4 @@
-// Announcement board v0.5.7: forced on every launch (desktop +
+// Announcement board v0.5.8: forced on every launch (desktop +
 // Android), closing hides it only for the session, a small button
 // reopens it, copy follows the app language EN/ID, and the join
 // button opens the community link in the system browser.
@@ -28,9 +28,9 @@ const androidStore = read(
   "../android/app/src/main/java/com/musedeck/app/Store.kt",
 );
 
-assert.equal(ANNOUNCEMENT_VERSION, "0.5.7");
+assert.equal(ANNOUNCEMENT_VERSION, "0.5.8");
 assert.equal(ANNOUNCEMENT_JOIN_URL, "https://lynk.id/morphosis");
-assert.match(androidBoard, /ANNOUNCEMENT_VERSION = "0\.5\.7"/);
+assert.match(androidBoard, /ANNOUNCEMENT_VERSION = "0\.5\.8"/);
 assert.match(
   androidBoard,
   /ANNOUNCEMENT_JOIN_URL = "https:\/\/lynk\.id\/morphosis"/,
@@ -40,6 +40,7 @@ ok("board version + join URL identical on desktop and Android");
 // Complete what's-new vs v0.4.0, in a fixed order, same ids both
 // platforms (desktop structure vs Android data).
 const expectedIds = [
+  "v058", "vpn-full-tunnel",
   "v057", "android-token-attach", "video-accurate", "room-unread",
   "approve-trio", "session-popups", "winarm-rpm", "server-slim-full",
   "v056", "video-ledger-auto", "downloads-page", "sweep-fixes",
@@ -89,7 +90,9 @@ ok("every board string has EN + ID copy (desktop i18n)");
 
 // The required content, in both languages, on both platforms.
 const phrases = [
-  "Welcome to Muse Deck v0.5.7", "Selamat datang di Muse Deck v0.5.7",
+  "Welcome to Muse Deck v0.5.8", "Selamat datang di Muse Deck v0.5.8",
+  "New & fixed in v0.5.8", "Baru & diperbaiki di v0.5.8",
+  "VPN config always routes the full tunnel", "Config VPN selalu full tunnel",
   "New & fixed in v0.5.7", "Baru & diperbaiki di v0.5.7",
   "Android token row + bulk media attach", "Baris token Android + lampir media massal",
   "Video ledger: no false clips from history", "Catatan video: tidak ada klip palsu dari riwayat",
@@ -193,7 +196,7 @@ assert.match(
 );
 assert.match(androidMain, /pendingAnnouncementAfterTour = true/);
 assert.doesNotMatch(androidMain + androidStore, /announcementSeen/i);
-assert.match(androidMain, /"✨ " \+ s\(\s*"Yang baru di v0\.5\.7/);
+assert.match(androidMain, /"✨ " \+ s\(\s*"Yang baru di v0\.5\.8/);
 assert.match(
   androidMain,
   /openExternal\(Uri\.parse\(ANNOUNCEMENT_JOIN_URL\)\)/,

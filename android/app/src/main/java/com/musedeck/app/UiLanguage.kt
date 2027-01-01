@@ -331,14 +331,16 @@ fun tourTopicStepIndices(topic: TourTopic): List<Int> = when (topic) {
 }
 
 /** Versi tour "Yang baru" Android saat ini.
- *  Naik ke 0.5.7: token mingguan + bonus di baris akun
+ *  Naik ke 0.5.8: impor .conf/.conf.txt WireGuard selalu
+ *  full tunnel dua keluarga di semua platform (langkah
+ *  pertama). Naik ke 0.5.7: token mingguan + bonus di baris akun
  *  Android, lampir media massal, catatan video akurat,
  *  room membuka di pesan belum-dibaca pertama,
  *  auto-approve trio Izinkan sekali, popup kartu aman /
  *  takeover, Windows ARM64 + rpm, Slim & Full headless
  *  (langkah pertama) — pengguna lama (termasuk yang sudah
  *  melihat 0.5.6) melihatnya sekali lagi. */
-const val WHATS_NEW_VERSION = "0.5.7"
+const val WHATS_NEW_VERSION = "0.5.8"
 
 /**
  * Tour "Yang baru" sekali tampil untuk pengguna lama hasil

@@ -1254,3 +1254,62 @@ touched and critical surfaces. Verify note:
   *.aarch64.rpm`, docs/README/notes/template name the real
   files, release-matrix test pins the real pattern. Tag
   moved before any release page existed.
+
+## 2027-01-01 .conf.txt leak report (v0.5.8 fix-forward)
+
+- Report (after v0.5.7 published 23:16 WIB, follow-up
+  23:19 WIB): leak test bocor walau VPN conf, user upload
+  .conf.txt. No device/platform/provider/conf content or
+  leak type supplied — root cause proven by code, not by
+  the reporter's file.
+- Extension verdict: .conf.txt was already accepted by
+  content everywhere (desktop picker filter conf+txt,
+  Android SAF */*, server paste); strict parsers on
+  desktop/Android reject damaged/OpenVPN/HTML content
+  loudly. The extension itself was not the hole.
+- HIGH (twin drift, routing scope): Android forced
+  AllowedIPs = 0.0.0.0/0, ::/0 at runtime, but desktop
+  build_wireproxy_conf forwarded the file's AllowedIPs
+  as-is and only toasted when it was not 0.0.0.0/0. A
+  split / v4-only / v6-only / two-halves file kept that
+  scope: destinations outside it fail or fall through by
+  family while the exit-IP proof (inside the scope)
+  still passes and the overlay lifts — leak-test bocor
+  with VPN "connected". Why missed: the Android fix
+  reasoned "desktop SOCKS fails closed" and the twin
+  sweep never re-attacked that assumption per family /
+  per destination; summary full_tunnel only checked
+  exact 0.0.0.0/0.
+- HIGH (server raw conf): Slim/Full normalizeRoute only
+  checked [Interface]/PrivateKey/[Peer] presence and
+  engine forwarded raw text to wireproxy (only [Socks5]
+  stripped): split AllowedIPs kept, missing/hostname DNS
+  fell back to the host resolver (DNS leak), dangerous/
+  unknown keys and extra wireproxy sections passed.
+  Why missed: new surface shipped with a presence check
+  instead of the strict parser its twins already had.
+- MEDIUM (naming): Android suggested profile name only
+  stripped ".conf", so "NL-FREE.conf.txt" kept a trailing
+  ".conf" burying the location token. ListenPort = 0
+  (random) was rejected on desktop, forwarded on Android.
+- Fix: runtime forces both /0 routes on desktop + server
+  (Android already did); server gained the strict parser
+  + runtime builder (parseWireguardConf/buildWireproxyConf
+  in server/lib.mjs, engine builds from parsed fields
+  only, normalizeRoute blocks damaged configs loudly);
+  DNS usable-resolver/injection parity; per-app keys
+  stripped; import toast now says the scope was widened
+  (EN/ID); profileNameFromFileName strips stacked
+  extensions; ListenPort 0 accepted+omitted everywhere.
+  Whats-new/announcement EN/ID desktop+Android, v0.5.8.
+- Regression (red first: buildWireproxyConf missing,
+  desktop forwarded file scope): tests/
+  wgconf-full-tunnel.test.mjs (53 checks: scope vectors,
+  DNS vectors, BOM/CRLF accepted, OpenVPN/HTML/PostUp/
+  Table/unknown/extra-section/duplicate/placeholder
+  blocked, twin wiring), wgconf.rs
+  runtime_forces_full_tunnel_whatever_the_file_says,
+  WgConfTest nama profil + ListenPort 0, server-headless
+  damaged-conf expectation. Physical leak retest on the
+  reporter's device/conf remains UNPROVEN — no file or
+  device was supplied; first reports are the canary.

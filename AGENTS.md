@@ -25,7 +25,18 @@ updating must never be forced through onboarding.
   proxy the local shell page itself.)
 - Private keys / `.conf` contents / proxy passwords never reach the
   frontend, logs, or git. `src-tauri/src/wgconf.rs` is the only config
-  entry point; do not loosen its whitelist.
+  entry point; do not loosen its whitelist. WireGuard config twins
+  (desktop `wgconf.rs`, Android `WgConf.kt`, server
+  `parseWireguardConf`/`buildWireproxyConf` in `server/lib.mjs`)
+  stay in lockstep: content judged, never extension (`.conf.txt`
+  imports work); strict whitelist, dangerous/unknown keys and
+  sections rejected, per-app keys stripped; runtime ALWAYS forces
+  `AllowedIPs = 0.0.0.0/0, ::/0` whatever scope the file carries
+  (split/v4-only/v6-only/two-halves widened — the file never
+  chooses what bypasses the tunnel, v0.5.8 leak fix); DNS keeps
+  only usable in-tunnel resolvers or injects one, never the host
+  resolver; raw config text never reaches wireproxy/GoBackend
+  (tests/wgconf-full-tunnel.test.mjs).
 - The wireproxy binary never enters git. Version + SHA-256 are pinned in
   `scripts/fetch-wireproxy.mjs`; bumping the version means updating
   checksums from the official release and re-running tests. Same for

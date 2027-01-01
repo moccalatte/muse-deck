@@ -7,7 +7,7 @@ import { mkdir, writeFile, readdir, stat, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { decideCard, cardFingerprint, parseUsage, safeDownloadName, VideoTracker } from "./lib.mjs";
+import { decideCard, cardFingerprint, parseUsage, safeDownloadName, VideoTracker, buildWireproxyConf } from "./lib.mjs";
 
 export function proxyOption(url) {
   const u = new URL(url);
@@ -150,8 +150,10 @@ export class Engine {
       const confPath = path.join(dir, "wireproxy.conf");
       const port = await pickFreePort();
       const socks = `127.0.0.1:${port}`;
-      const body = conf.replace(/\[Socks5\][\s\S]*?(?=\[|$)/gi, "")
-        + `\n[Socks5]\nBindAddress = ${socks}\n`;
+      // Strict runtime build from parsed fields only: raw
+      // file text (split AllowedIPs, missing/hostname DNS,
+      // extra wireproxy sections) never reaches wireproxy.
+      const body = buildWireproxyConf(conf, socks);
       await writeFile(confPath, body, { mode: 0o600 });
       const bin = process.env.WIREPROXY_BIN || "wireproxy";
       const child = spawn(bin, ["-c", confPath], { stdio: ["ignore", "pipe", "pipe"] });

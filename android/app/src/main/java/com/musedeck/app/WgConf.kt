@@ -518,7 +518,10 @@ object WgConfParser {
         sb.appendLine("Address = ${conf.iface.address.joinToString(", ")}")
         sb.appendLine("DNS = ${runtimeDnsServers(conf).joinToString(", ")}")
         conf.iface.mtu?.let { sb.appendLine("MTU = $it") }
-        conf.iface.listenPort?.let { sb.appendLine("ListenPort = $it") }
+        // ListenPort = 0 means random; omit it (desktop /
+        // server twin) instead of forwarding a pinned zero.
+        conf.iface.listenPort?.takeIf { it > 0 }
+            ?.let { sb.appendLine("ListenPort = $it") }
         sb.appendLine("IncludedApplications = $ownPackage")
         sb.appendLine()
         sb.appendLine("[Peer]")
@@ -528,6 +531,28 @@ object WgConfParser {
         sb.appendLine("Endpoint = ${conf.peer.endpoint.raw}")
         sb.appendLine("PersistentKeepalive = ${conf.peer.persistentKeepalive}")
         return sb.toString()
+    }
+}
+
+/**
+ * Suggested profile name from a picked file name: strip the
+ * config extensions a download/chat app may have stacked
+ * ("NL-FREE.conf.txt" -> "NL-FREE", "sg.conf" -> "sg",
+ * "sg.txt" -> "sg"), repeatedly and case-insensitively, so
+ * the location tokens the isolation detector reads are not
+ * buried under a leftover ".conf". Content is judged by the
+ * parser, never by extension.
+ */
+fun profileNameFromFileName(displayName: String?): String? {
+    var name = displayName?.trim().orEmpty()
+    while (true) {
+        val lower = name.lowercase()
+        name = when {
+            lower.endsWith(".conf.txt") -> name.dropLast(9)
+            lower.endsWith(".conf") -> name.dropLast(5)
+            lower.endsWith(".txt") -> name.dropLast(4)
+            else -> return name.ifEmpty { null }
+        }.trim()
     }
 }
 

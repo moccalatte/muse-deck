@@ -27,7 +27,7 @@ ok(normalizeRoute(null).mode === "blocked", "no route = blocked");
 ok(normalizeRoute({ mode: "direct" }).mode === "direct", "explicit direct");
 ok(normalizeRoute({ mode: "proxy", url: "socks5://h:1080" }).mode === "proxy", "socks5");
 ok(normalizeRoute({ mode: "proxy", url: "ftp://h" }).mode === "blocked", "bad proxy blocked");
-ok(normalizeRoute({ mode: "wireguard", conf: "[Interface]\nPrivateKey=x\n[Peer]\n" }).mode === "wireguard", "wg conf");
+ok(normalizeRoute({ mode: "wireguard", conf: "[Interface]\nPrivateKey=x\n[Peer]\n" }).mode === "blocked", "damaged wg conf blocked loudly");
 ok(normalizeRoute({ mode: "wireguard", conf: "client\nremote h 1194\n" }).mode === "blocked", "ovpn blocked");
 
 // Proof: equal IPs = leak, unproven = blocked, direct explicit ok.

@@ -528,7 +528,7 @@ assert.match(lib, /allow_clip|allow_block/);
 // I2: sort persists.
 assert.match(main, /muse-deck\.accountSort/);
 // I5: what's-new version distinct from the shipped 0.5.5.
-assert.match(whatsnew, /WHATS_NEW_VERSION = "0\.5\.7"/);
+assert.match(whatsnew, /WHATS_NEW_VERSION = "0\.5\.8"/);
 for (const key of [
   "sortVideo", "videoLedgerTitle", "videoRecordedNote", "videoBlockedUntil",
   "videoBlockedUnknown", "videoCeiling", "videoWeeklyReset",

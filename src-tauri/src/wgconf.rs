@@ -367,8 +367,12 @@ pub fn parse_wireguard_conf(text: &str) -> Result<WgConf, WgConfError> {
     let mut listen_port = None;
     if let Some(raw) = iface.get("listenport") {
         match raw.parse::<u32>() {
+            // 0 means "random port" in WireGuard and some
+            // providers emit it; accept and omit (Android /
+            // server twin), never reject a valid config.
+            Ok(0) => {}
             Ok(v) if (1..=65535).contains(&v) => listen_port = Some(v as u16),
-            _ => return err("ListenPort must be a number between 1 and 65535."),
+            _ => return err("ListenPort must be a number between 0 and 65535."),
         }
     }
 
@@ -426,9 +430,16 @@ pub fn summarize(parsed: &WgConf) -> ConfSummary {
         endpoint_port: parsed.peer.endpoint.port,
         address_count: parsed.interface.address.len(),
         has_preshared_key: parsed.peer.preshared_key.is_some(),
-        // Full tunnel means IPv4 is routed; "::/0" alone leaves
-        // IPv4 (most of muse.ai) unrouted and must still warn.
-        full_tunnel: parsed.peer.allowed_ips.iter().any(|a| a == "0.0.0.0/0"),
+        // The FILE's own scope, both families (the runtime
+        // always forces both /0 routes regardless): full only
+        // when IPv4 and IPv6 are each fully covered, by /0 or
+        // by the two-halves spelling. Used only to tell the
+        // user their file's scope was widened at import.
+        full_tunnel: {
+            let has = |s: &str| parsed.peer.allowed_ips.iter().any(|a| a == s);
+            (has("0.0.0.0/0") || (has("0.0.0.0/1") && has("128.0.0.0/1")))
+                && (has("::/0") || (has("::/1") && has("8000::/1")))
+        },
     }
 }
 
@@ -537,10 +548,18 @@ pub fn build_wireproxy_conf(parsed: &WgConf, socks_port: u16) -> Result<String, 
     if let Some(psk) = &parsed.peer.preshared_key {
         lines.push(format!("PresharedKey = {psk}"));
     }
-    lines.push(format!(
-        "AllowedIPs = {}",
-        parsed.peer.allowed_ips.join(", ")
-    ));
+    // Routing scope is forced to the full tunnel in both
+    // families, whatever AllowedIPs the file carries (split,
+    // v4-only, v6-only, two-halves spelling) — the Android
+    // runtime rule, now the desktop/server twin too. The
+    // file does not get to choose what bypasses the tunnel:
+    // a split/v4-only scope let destinations outside it fail
+    // or fall through by family while the exit-IP proof
+    // (inside the scope) still passed, which is exactly the
+    // ".conf.txt leak test bocor" report shape. A provider
+    // without IPv6 exit simply blackholes IPv6 inside the
+    // tunnel, the fail-closed outcome.
+    lines.push("AllowedIPs = 0.0.0.0/0, ::/0".to_string());
     lines.push(format!("Endpoint = {}", parsed.peer.endpoint.raw));
     lines.push(format!(
         "PersistentKeepalive = {}",
@@ -633,7 +652,7 @@ mod tests {
         assert!(!build_wireproxy_conf(&parsed, 25344)
             .unwrap()
             .contains("ListenPort"));
-        for bad in ["ListenPort = 0", "ListenPort = 70000", "ListenPort = abc"] {
+        for bad in ["ListenPort = 70000", "ListenPort = abc"] {
             assert!(
                 parse_wireguard_conf(&conf(bad, "", "example.com:443")).is_err(),
                 "{bad}"
@@ -882,12 +901,53 @@ mod tests {
             .replace("AllowedIPs = 0.0.0.0/0, ::/0", "AllowedIPs = 0.0.0.0/0");
         let parsed = parse_wireguard_conf(&text).unwrap();
         assert_eq!(parsed.interface.address, vec!["10.200.200.2/32"]);
-        assert!(summarize(&parsed).full_tunnel);
+        // v4-only file scope is not a full tunnel (both
+        // families required); the runtime widens it anyway.
+        assert!(!summarize(&parsed).full_tunnel);
         // IPv6-only AllowedIPs is not a full tunnel for IPv4 sites.
         let v6_only = conf("", "", "example.com:443")
             .replace("AllowedIPs = 0.0.0.0/0, ::/0", "AllowedIPs = ::/0");
         let parsed = parse_wireguard_conf(&v6_only).unwrap();
         assert!(!summarize(&parsed).full_tunnel);
+    }
+
+    #[test]
+    fn runtime_forces_full_tunnel_whatever_the_file_says() {
+        // .conf.txt leak follow-up: split, v4-only, v6-only
+        // and two-halves scopes all become both /0 routes in
+        // the wireproxy runtime (Android/server twin rule);
+        // the file never chooses what bypasses the tunnel.
+        for allowed in [
+            "10.0.0.0/8",
+            "0.0.0.0/0",
+            "::/0",
+            "0.0.0.0/1, 128.0.0.0/1",
+            "192.168.1.0/24, fd00::/64",
+        ] {
+            let text = conf("", "", "example.com:443").replace(
+                "AllowedIPs = 0.0.0.0/0, ::/0",
+                &format!("AllowedIPs = {allowed}"),
+            );
+            let parsed = parse_wireguard_conf(&text).unwrap();
+            let out = build_wireproxy_conf(&parsed, 25344).unwrap();
+            assert!(
+                out.contains("AllowedIPs = 0.0.0.0/0, ::/0\n"),
+                "{allowed}: {out}"
+            );
+        }
+        // Summary reports the file's own scope honestly:
+        // halves in both families count as full, v4-only not.
+        let halves = conf("", "", "example.com:443").replace(
+            "AllowedIPs = 0.0.0.0/0, ::/0",
+            "AllowedIPs = 0.0.0.0/1, 128.0.0.0/1, ::/1, 8000::/1",
+        );
+        assert!(summarize(&parse_wireguard_conf(&halves).unwrap()).full_tunnel);
+        // ListenPort = 0 (random) is accepted and omitted.
+        let zero = parse_wireguard_conf(&conf("ListenPort = 0", "", "example.com:443")).unwrap();
+        assert_eq!(zero.interface.listen_port, None);
+        assert!(!build_wireproxy_conf(&zero, 25344)
+            .unwrap()
+            .contains("ListenPort"));
     }
 
     #[test]

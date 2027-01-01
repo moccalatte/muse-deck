@@ -136,14 +136,14 @@ process.on("SIGTERM", () => setTimeout(() => process.exit(0), 300));
   chmodSync(bin, 0o755);
   process.env.WIREPROXY_BIN = bin;
   const engine = new Engine({ dataDir: data, maxActive: 1, log: () => {}, playwright: { chromium: {} } });
-  const url = await engine.startWireproxy("[Interface]\nPrivateKey=x\n[Peer]\nPublicKey=y\n");
+  const url = await engine.startWireproxy("[Interface]\nPrivateKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\nAddress = 10.2.0.2/32\n[Peer]\nPublicKey = AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=\nAllowedIPs = 0.0.0.0/0\nEndpoint = nl.example.com:51820\n");
   ok(/^socks5:\/\/127\.0\.0\.1:\d+$/.test(url), "wireproxy socks up on fresh port");
   const t0 = Date.now();
   await engine.stopWireproxy();
   ok(Date.now() - t0 >= 250, "stopWireproxy waits for exit");
   // restart after stop works (port freed)
   ok(/^socks5:\/\/127\.0\.0\.1:\d+$/.test(
-    await engine.startWireproxy("[Interface]\nPrivateKey=x\n[Peer]\n")), "wireproxy restart");
+    await engine.startWireproxy("[Interface]\nPrivateKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\nAddress = 10.2.0.2/32\n[Peer]\nPublicKey = AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=\nAllowedIPs = 0.0.0.0/0\nEndpoint = nl.example.com:51820\n")), "wireproxy restart");
   await engine.stopWireproxy();
   delete process.env.WIREPROXY_BIN;
 }

@@ -5904,7 +5904,7 @@ fn import_profile_inner(
     if !summary.full_tunnel {
         toast(
             app,
-            "Note: this config does not route all traffic (AllowedIPs is not 0.0.0.0/0).",
+            "Note: this config's AllowedIPs was not a full tunnel, so Muse Deck widened it: all traffic routes through the VPN.",
         );
     }
     emit_state(app);

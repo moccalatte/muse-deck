@@ -168,3 +168,21 @@ explicitly waived by Dre, waiver recorded here.
   exists; first user reports are the canary, previous
   release (v0.5.6) is the rollback. Next release: gates
   apply again unless Dre waives again on the record.
+
+- Current status (2027-01-01, v0.5.8): fix-forward for
+  the .conf.txt leak report received after v0.5.7
+  published. The v0.5.7 waiver does not carry over as
+  proof: physical-device + canary gates remain UNPROVEN
+  for v0.5.8 — real Android phone (incl. A50 class) and
+  real desktop (Windows x64/ARM64, macOS arm64/Intel,
+  Linux deb/AppImage/rpm) leak retest with split /
+  v4-only / v6-only / .conf.txt provider configs, and
+  Slim/Full WireGuard route on a physical LXC/VPS. The
+  reporter's device, provider, conf content and leak
+  type were not supplied, so the fix is proven by
+  parser/runtime regression vectors on all three twins,
+  not by reproducing their exact file. Node contract
+  suite + typecheck/build + CI matrix are the proof that
+  exists; first user reports are the canary, v0.5.7 is
+  the rollback. Next release: gates apply again unless
+  Dre waives again on the record.

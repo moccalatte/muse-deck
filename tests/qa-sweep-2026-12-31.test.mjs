@@ -60,9 +60,9 @@ ok("wgconf: valid key containing 'your' imports on Android too");
 const uiLang = read(
   "android/app/src/main/java/com/musedeck/app/UiLanguage.kt",
 );
-assert.ok(uiLang.includes('WHATS_NEW_VERSION = "0.5.7"'));
-assert.ok(activity.includes("What's new in v0.5.7"));
-ok("Android what's-new 0.5.7 first step");
+assert.ok(uiLang.includes('WHATS_NEW_VERSION = "0.5.8"'));
+assert.ok(activity.includes("What's new in v0.5.8"));
+ok("Android what's-new 0.5.8 first step");
 
 const ledger = read("src/video-ledger.ts");
 assert.ok(ledger.includes("haven't reached the video limit"));

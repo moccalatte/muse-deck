@@ -782,7 +782,7 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   toastDownloadedPlain: { en: "Download finished.", id: "Unduhan selesai." },
   toastDownloadFolderFallback: { en: "Your chosen download folder is unavailable, so this file goes to the default Downloads folder.", id: "Folder unduhan pilihanmu tidak tersedia, jadi file ini masuk ke folder Downloads bawaan." },
   toastAccountAddedPageFailed: { en: "Account added, but its page could not open yet. Try opening it again in a moment.", id: "Akun ditambahkan, tapi halamannya belum bisa dibuka. Coba buka lagi sebentar lagi." },
-  toastConfigNotFullTunnel: { en: "Note: this config does not route all traffic through the VPN.", id: "Catatan: config ini tidak mengalirkan semua trafik lewat VPN." },
+  toastConfigNotFullTunnel: { en: "Note: this config's AllowedIPs was not a full tunnel, so Muse Deck widened it: all traffic routes through the VPN.", id: "Catatan: AllowedIPs config ini bukan full tunnel, jadi Muse Deck melebarkannya: semua trafik lewat VPN." },
   toastImportProfileFirst: { en: "Import a WireGuard .conf profile first, then turn the VPN on.", id: "Impor dulu profil WireGuard .conf, lalu nyalakan VPN-nya." },
   toastReloadingPage: { en: "Reloading the account page…", id: "Memuat ulang halaman akun…" },
   toastLeakTestOpened: { en: "Leak test opened in the account pane. Use Back to return to Muse.", id: "Tes kebocoran dibuka di panel akun. Pakai Kembali untuk balik ke Muse." },
@@ -1683,8 +1683,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   whatsNewSkip: { en: "Skip", id: "Lewati" },
   whatsNewTitle: { en: "What's new", id: "Yang baru" },
   whatsNewBody: {
-    en: "New in v0.5.7: Android account rows show weekly % left plus bonus and media inputs attach many files at once (desktop + Android); the video ledger no longer counts old history clips as new generations; rooms open at the first unread message; auto-approve now sees the unmarked Allow once / Izinkan sekali upload card and clicks the narrowest option; secure-store Add and browser takeover popups work in the account profile; and the release adds Windows ARM64, Linux .rpm, and headless Slim & Full server editions for VPS/LXC. This short tour also covers the earlier essentials (session files, weekly tokens, Projects, and Rooms) — skip any time, it will not show again.",
-    id: "Baru di v0.5.7: baris akun Android menampilkan sisa % mingguan plus bonus dan input media melampirkan banyak file sekaligus (desktop + Android); catatan video tidak lagi menghitung klip riwayat lama sebagai generasi baru; room membuka di pesan belum-dibaca pertama; auto-approve sekarang melihat kartu unggah Izinkan sekali tanpa penanda dan mengeklik pilihan tersempit; popup Tambahkan kartu aman dan takeover browser jalan di profil akun; dan rilis ini menambah Windows ARM64, .rpm Linux, dan edisi server headless Slim & Full untuk VPS/LXC. Panduan singkat ini juga membahas hal penting sebelumnya (file sesi, token mingguan, Project, dan Room) — lewati kapan saja, tidak akan tampil lagi.",
+    en: "New in v0.5.8: a WireGuard .conf — including a .conf.txt a download or chat app renamed — always routes the full tunnel in both IPv4 and IPv6 on desktop, Android, and the headless server editions. If the file only routed part of your traffic (split or one-family AllowedIPs), Muse Deck widens it, DNS can never fall back to your real connection, and a damaged or wrong config is refused with a plain reason instead of failing silently. This short tour also covers the earlier essentials (session files, weekly tokens, Projects, and Rooms) — skip any time, it will not show again.",
+    id: "Baru di v0.5.8: .conf WireGuard — termasuk .conf.txt yang diganti namanya oleh aplikasi unduhan/chat — selalu mengalirkan full tunnel di IPv4 dan IPv6 di desktop, Android, dan edisi server headless. Kalau file-nya hanya mengalirkan sebagian trafikmu (AllowedIPs split atau satu keluarga), Muse Deck melebarkannya, DNS tidak akan pernah jatuh ke koneksi aslimu, dan config yang rusak/salah ditolak dengan alasan yang jelas, bukan gagal diam-diam. Panduan singkat ini juga membahas hal penting sebelumnya (file sesi, token mingguan, Project, dan Room) — lewati kapan saja, tidak akan tampil lagi.",
   },
   whatsNewApproveAllTitle: {
     en: "Auto-approve ALL, on by default (DWYOR)",
@@ -1729,14 +1729,20 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     en: "That is it — same app, fewer surprises. The full list is in the changelog on GitHub.",
     id: "Itu saja — aplikasi yang sama, lebih sedikit kejutan. Daftar lengkapnya ada di changelog di GitHub.",
   },
-  // Announcement board (v0.5.7) — shown on every launch, closing
+  // Announcement board (v0.5.8) — shown on every launch, closing
   // only hides it for the session (see announcement.ts). The
   // Android twin copy lives in AnnouncementBoard.kt; keep in sync.
-  announcementOpen: { en: "What's new in v0.5.7", id: "Yang baru di v0.5.7" },
-  announcementTitle: { en: "Welcome to Muse Deck v0.5.7", id: "Selamat datang di Muse Deck v0.5.7" },
+  announcementOpen: { en: "What's new in v0.5.8", id: "Yang baru di v0.5.8" },
+  announcementTitle: { en: "Welcome to Muse Deck v0.5.8", id: "Selamat datang di Muse Deck v0.5.8" },
   announcementIntro: {
-    en: "New in v0.5.7: Android token row + bulk media attach, a video ledger that no longer counts old history clips, rooms opening at the first unread message, auto-approve for Allow once / Izinkan sekali cards, working secure-store Add + browser takeover popups, Windows ARM64 + Linux .rpm, and headless Slim & Full server editions in the release. Older highlights stay below.",
-    id: "Baru di v0.5.7: baris token Android + lampir media massal, catatan video yang tidak lagi menghitung klip riwayat lama, room membuka di pesan belum-dibaca pertama, auto-approve untuk kartu Izinkan sekali, popup Tambahkan kartu aman + takeover browser yang jalan, Windows ARM64 + .rpm Linux, dan edisi server headless Slim & Full di rilis ini. Sorotan lama tetap ada di bawah.",
+    en: "New in v0.5.8: WireGuard .conf / .conf.txt imports always route the full tunnel (IPv4 + IPv6) on desktop, Android, and the headless server — a split or one-family AllowedIPs in the file is widened, DNS never falls back to your real connection, and a damaged config is refused plainly. Older highlights stay below.",
+    id: "Baru di v0.5.8: impor .conf / .conf.txt WireGuard selalu mengalirkan full tunnel (IPv4 + IPv6) di desktop, Android, dan server headless — AllowedIPs split atau satu keluarga di file dilebarkan, DNS tidak pernah jatuh ke koneksi aslimu, dan config rusak ditolak dengan jelas. Sorotan lama tetap ada di bawah.",
+  },
+  announcementSectionV058: { en: "New & fixed in v0.5.8", id: "Baru & diperbaiki di v0.5.8" },
+  announcementVpnFullTunnelTitle: { en: "VPN config always routes the full tunnel", id: "Config VPN selalu full tunnel" },
+  announcementVpnFullTunnelBody: {
+    en: "A WireGuard .conf — including a .conf.txt renamed by a download or chat app — now always routes the full tunnel in both IPv4 and IPv6, on desktop, Android, and the headless Slim & Full server editions. Before, a file whose AllowedIPs only covered part of your traffic (split tunnel, IPv4-only, or IPv6-only) kept that scope on desktop and the server, so traffic outside it could fail or fall through by family while the exit-IP proof still passed — the leak-test report. Muse Deck now widens the scope itself, keeps DNS inside the tunnel (never your real connection's resolver), strips per-app keys from the file, and refuses a damaged or wrong config with a plain reason. Your existing profiles keep working; nothing to re-import.",
+    id: "File .conf WireGuard — termasuk .conf.txt yang diganti namanya oleh aplikasi unduhan/chat — sekarang selalu mengalirkan full tunnel di IPv4 dan IPv6, di desktop, Android, dan edisi server headless Slim & Full. Sebelumnya, file yang AllowedIPs-nya hanya mencakup sebagian trafik (split tunnel, IPv4 saja, atau IPv6 saja) mempertahankan cakupan itu di desktop dan server, jadi trafik di luarnya bisa gagal atau lolos menurut keluarga IP sementara bukti IP keluar tetap lolos — laporan tes kebocoran itu. Sekarang Muse Deck melebarkan cakupannya sendiri, menjaga DNS tetap di dalam tunnel (tidak pernah resolver koneksi aslimu), membuang kunci per-aplikasi dari file, dan menolak config rusak/salah dengan alasan yang jelas. Profil lamamu tetap jalan; tidak perlu impor ulang.",
   },
   announcementSectionV057: { en: "New & fixed in v0.5.7", id: "Baru & diperbaiki di v0.5.7" },
   announcementAndroidTokenAttachTitle: { en: "Android token row + bulk media attach", id: "Baris token Android + lampir media massal" },
@@ -1955,8 +1961,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   announcementJoinGroup: { en: "Join WhatsApp group ↗", id: "Gabung grup WhatsApp ↗" },
   announcementClose: { en: "Close", id: "Tutup" },
   announcementEveryLaunchNote: {
-    en: "This board shows every time you open Muse Deck v0.5.7. Closing it only hides it for now — reopen it any time with the megaphone button in the left rail.",
-    id: "Papan ini tampil tiap kamu membuka Muse Deck v0.5.7. Menutupnya hanya menyembunyikan untuk sekarang — buka lagi kapan saja lewat tombol megafon di rail kiri.",
+    en: "This board shows every time you open Muse Deck v0.5.8. Closing it only hides it for now — reopen it any time with the megaphone button in the left rail.",
+    id: "Papan ini tampil tiap kamu membuka Muse Deck v0.5.8. Menutupnya hanya menyembunyikan untuk sekarang — buka lagi kapan saja lewat tombol megafon di rail kiri.",
   },
   tourOfferToast: {
     en: "New here? Take the tour in App, backup & lock — or set your app language there.",
@@ -2520,7 +2526,7 @@ export function plainBackendText(text: unknown): string {
   if (/^account added, but its page could not open/i.test(raw)) {
     return t("toastAccountAddedPageFailed");
   }
-  if (/does not route all traffic/i.test(raw)) {
+  if (/allowedips was not a full tunnel/i.test(raw)) {
     return t("toastConfigNotFullTunnel");
   }
   if (/^import a wireguard \.conf profile first/i.test(raw)) {

@@ -131,7 +131,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   process.env.WIREPROXY_BIN = bin;
   const eng = new Engine({ dataDir: data, maxActive: 1,
     log: () => {}, playwright: { chromium: {} } });
-  await assert.rejects(eng.startWireproxy("[Interface]\nPrivateKey=x\n"),
+  await assert.rejects(eng.startWireproxy("[Interface]\nPrivateKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\nAddress = 10.2.0.2/32\n[Peer]\nPublicKey = AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=\nAllowedIPs = 0.0.0.0/0\nEndpoint = nl.example.com:51820\n"),
     /wireproxy exited/);
   delete process.env.WIREPROXY_BIN;
   ok("I3 wireproxy proof = fresh port + SOCKS handshake + alive child");
