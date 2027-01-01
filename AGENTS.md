@@ -537,6 +537,15 @@ updating must never be forced through onboarding.
   narrow width / large font: text wraps in full and the
   controls yield (tests/android-qa-h2h3mc-m11.test.mjs,
   MainActivityGuardsTest).
+- Android attach picker: media-only accepts (all resolved
+  image/* or video/*) open the gallery (Photo Picker
+  Android 13+ wildcards, ACTION_PICK/MediaStore otherwise);
+  documents/mixed/generic keep ACTION_OPEN_DOCUMENT. Every
+  pick is staged to cacheDir/picked-media under its real
+  name before the page callback (Photo Picker proxy mtime
+  breaks upload, ERR_UPLOAD_FILE_CHANGED), generation-
+  guarded so cancel/sleep/delete during staging answers
+  exactly once (tests/gallery-attach.test.mjs).
 - Android home-screen shortcut per account (account menu):
   pinned shortcut carries only the account id; opening it goes
   through switchAccount (fail-closed route + sleeping handling

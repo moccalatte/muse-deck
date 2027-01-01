@@ -709,6 +709,10 @@ class MainActivity : AppCompatActivity() {
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var fileChooserAccountId: String? = null
     private var fileChooserFromPopup = false
+    // Bumped whenever a pending chooser is cancelled or
+    // replaced, so an async staging copy that finishes late
+    // can never answer a callback twice or into a dead page.
+    private var fileChooserGeneration = 0
     private var popupDialog: AlertDialog? = null
     private var popupWebView: WebView? = null
     private var popupAccountId: String? = null
@@ -1161,6 +1165,30 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+    // Room gallery picker: media straight from the gallery
+    // (Photo Picker / ACTION_PICK), same intent as the page
+    // file chooser. The file button above stays for any file.
+    private val roomGalleryLauncher =
+        registerForActivityResult(
+            ActivityResultContracts.StartActivityForResult()
+        ) { result ->
+            val uris = if (result.resultCode == RESULT_OK) {
+                WebChromeClient.FileChooserParams.parseResult(
+                    result.resultCode, result.data
+                )?.toList() ?: emptyList()
+            } else {
+                emptyList()
+            }
+            if (uris.isNotEmpty()) {
+                val page = activeRoomPage
+                if (page != null) {
+                    page.onMediaPicked(uris)
+                } else {
+                    toastRoomPickLost()
+                }
+            }
+        }
+
     // Room invite .txt/.env save (SAF): the token lives only in
     // the chosen file, never in a visible field. The pending
     // content is persisted ENCRYPTED (see persistPendingRoomFileSave)
@@ -1361,29 +1389,236 @@ class MainActivity : AppCompatActivity() {
     private val fileChooserLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val callback = filePathCallback
-            filePathCallback = null
-            fileChooserAccountId = null
-            fileChooserFromPopup = false
             val uris = if (result.resultCode == RESULT_OK) {
                 WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
             } else {
                 null
             }
-            if (callback == null && uris != null && uris.isNotEmpty()) {
-                // Process died while the picker was foreground:
-                // the page callback is gone, say so instead of
-                // silently dropping the picked file.
-                toast(
-                    s(
-                        "Aplikasi dimuat ulang saat memilih file; " +
-                            "pilih file-nya lagi ya.",
-                        "The app reloaded while picking; " +
-                            "please pick the file again."
+            if (callback == null) {
+                fileChooserAccountId = null
+                fileChooserFromPopup = false
+                if (uris != null && uris.isNotEmpty()) {
+                    // Process died while the picker was foreground:
+                    // the page callback is gone, say so instead of
+                    // silently dropping the picked file.
+                    toast(
+                        s(
+                            "Aplikasi dimuat ulang saat memilih file; " +
+                                "pilih file-nya lagi ya.",
+                            "The app reloaded while picking; " +
+                                "please pick the file again."
+                        )
                     )
-                )
+                }
+                return@registerForActivityResult
             }
-            callback?.onReceiveValue(uris)
+            if (uris.isNullOrEmpty()) {
+                filePathCallback = null
+                fileChooserAccountId = null
+                fileChooserFromPopup = false
+                callback.onReceiveValue(null)
+                return@registerForActivityResult
+            }
+            // Stage every pick into the app cache before the
+            // page sees it. Photo Picker / gallery proxy URIs
+            // report an unstable mtime and Chromium refuses
+            // the File at upload (ERR_UPLOAD_FILE_CHANGED);
+            // a cache copy is stable and keeps the real name.
+            // Fields stay set during staging so sleep/delete/
+            // popup-close can still cancel via generation.
+            val generation = fileChooserGeneration
+            toast(
+                s(
+                    "Menyiapkan file\u2026",
+                    "Preparing file\u2026"
+                )
+            )
+            // Process-death marker: if the OS kills us while
+            // staging, the next launch says "pick again"
+            // instead of silently losing the pick.
+            getSharedPreferences("musedeck", MODE_PRIVATE)
+                .edit().putBoolean("stagingPick", true).apply()
+            Thread {
+                var staged: Array<Uri> = uris
+                var fellBack = false
+                try {
+                    val result = stagePickedFiles(uris, generation)
+                    staged = result.first
+                    fellBack = result.second
+                } catch (t: Throwable) {
+                    // Never wedge the page input: original URIs
+                    // may still upload.
+                    fellBack = true
+                }
+                runOnUiThread {
+                    getSharedPreferences("musedeck", MODE_PRIVATE)
+                        .edit().putBoolean("stagingPick", false)
+                        .apply()
+                    if (generation != fileChooserGeneration) {
+                        return@runOnUiThread
+                    }
+                    filePathCallback = null
+                    fileChooserAccountId = null
+                    fileChooserFromPopup = false
+                    if (fellBack) {
+                        toast(
+                            s(
+                                "Sebagian file tidak bisa disiapkan; " +
+                                    "kalau gagal terkirim, pilih lagi ya.",
+                                "Some files could not be prepared; " +
+                                    "if sending fails, pick them again."
+                            )
+                        )
+                    }
+                    callback.onReceiveValue(staged)
+                }
+            }.start()
         }
+
+    /**
+     * Copy picked URIs to cacheDir/picked-media/<uuid>/<i>/name.
+     * Any per-file failure (huge file, provider error, disk
+     * full) falls back to the original URI for that file --
+     * it may still upload; answering null would lose the pick.
+     */
+    private fun stagePickedFiles(
+        uris: Array<Uri>,
+        generation: Int
+    ): Pair<Array<Uri>, Boolean> {
+        val root = File(cacheDir, "picked-media")
+        try {
+            // Yesterday's staging is dead weight; a page still
+            // holding a File from >24h ago re-picks anyway.
+            val cutoff = System.currentTimeMillis() -
+                7L * 24 * 60 * 60 * 1000
+            root.listFiles()?.forEach { child ->
+                if (child.lastModified() in 1 until cutoff) {
+                    child.deleteRecursively()
+                }
+            }
+        } catch (e: Exception) {
+            // Cleanup is best-effort, never blocks the pick.
+        }
+        val batch = File(root, UUID.randomUUID().toString())
+        var totalStaged = 0L
+        var fellBack = false
+        val out = uris.mapIndexed { index, uri ->
+            if (generation != fileChooserGeneration) {
+                // Cancelled mid-copy: stop, drop the batch.
+                batch.deleteRecursively()
+                return@mapIndexed uri
+            }
+            if (totalStaged > 1024L * 1024 * 1024) {
+                fellBack = true
+                return@mapIndexed uri
+            }
+            try {
+                val staged = stageOnePickedFile(
+                    batch, index, uri, generation
+                )
+                if (staged == null) {
+                    fellBack = true
+                    uri
+                } else {
+                    totalStaged += File(
+                        staged.path ?: ""
+                    ).length()
+                    staged
+                }
+            } catch (e: Exception) {
+                fellBack = true
+                uri
+            }
+        }.toTypedArray()
+        return Pair(out, fellBack)
+    }
+
+    private fun stageOnePickedFile(
+        batch: File,
+        index: Int,
+        uri: Uri,
+        generation: Int
+    ): Uri? {
+        var displayName: String? = null
+        var size = -1L
+        try {
+            contentResolver.query(
+                uri,
+                arrayOf(
+                    OpenableColumns.DISPLAY_NAME,
+                    OpenableColumns.SIZE
+                ),
+                null, null, null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(
+                        OpenableColumns.DISPLAY_NAME
+                    )
+                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                        displayName = cursor.getString(nameIdx)
+                    }
+                    val sizeIdx = cursor.getColumnIndex(
+                        OpenableColumns.SIZE
+                    )
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        size = cursor.getLong(sizeIdx)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            // Name/size are hints; the copy decides.
+        }
+        // Copying a huge video on a low-end phone costs more
+        // than it saves; hand the original URI over instead.
+        if (size > 512L * 1024 * 1024) return null
+        val mime = try {
+            contentResolver.getType(uri)
+        } catch (e: Exception) {
+            null
+        }
+        val dir = File(batch, index.toString())
+        if (!dir.mkdirs() && !dir.isDirectory) return null
+        val out = File(
+            dir,
+            FileChooser.stagedName(displayName, mime, index)
+        )
+        val input = contentResolver.openInputStream(uri)
+            ?: return null
+        var written = 0L
+        try {
+            input.use { stream ->
+                FileOutputStream(out).use { sink ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        if (generation !=
+                            fileChooserGeneration
+                        ) {
+                            sink.close()
+                            out.delete()
+                            return null
+                        }
+                        val read = stream.read(buffer)
+                        if (read < 0) break
+                        written += read
+                        if (written > 512L * 1024 * 1024) {
+                            sink.close()
+                            out.delete()
+                            return null
+                        }
+                        sink.write(buffer, 0, read)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            out.delete()
+            throw e
+        }
+        if (written == 0L || (size > 0 && written != size)) {
+            out.delete()
+            return null
+        }
+        return Uri.fromFile(out)
+    }
 
     // Izin notifikasi pembaruan: diminta HANYA saat pengguna
     // menyalakan notifikasi berkala di Pengaturan, lalu Pembaruan.
@@ -1600,6 +1835,19 @@ class MainActivity : AppCompatActivity() {
             intent?.getBooleanExtra("musedeck_test_artifact", false) == true
         AppLog.init(this)
         AppLog.log("app_start version=${BuildConfig.VERSION_NAME}")
+        // Died while staging a pick last time: say so.
+        val prefs = getSharedPreferences("musedeck", MODE_PRIVATE)
+        if (prefs.getBoolean("stagingPick", false)) {
+            prefs.edit().putBoolean("stagingPick", false).apply()
+            toast(
+                s(
+                    "Aplikasi dimuat ulang saat menyiapkan file; " +
+                        "pilih file-nya lagi ya.",
+                    "The app reloaded while preparing the file; " +
+                        "please pick it again."
+                )
+            )
+        }
         testMediaKind = if (BuildConfig.DEBUG) {
             when (intent?.getStringExtra("musedeck_test_media")) {
                 "audio" -> MediaKind.AUDIO
@@ -2412,6 +2660,7 @@ class MainActivity : AppCompatActivity() {
         pendingMedia = null
         for (queued in mediaQueue) queued.request.deny()
         mediaQueue.clear()
+        fileChooserGeneration++
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
         closePopup()
@@ -8513,6 +8762,33 @@ class MainActivity : AppCompatActivity() {
                             s(
                                 "✗ Pemilih file tidak bisa dibuka di HP ini.",
                                 "✗ The file picker cannot be opened on this phone."
+                            ),
+                            error = true
+                        )
+                    }
+                }.apply { isEnabled = attachEnabled }
+            )
+            content.addView(
+                fullButton(
+                    s(
+                        "📷 Lampirkan dari galeri (foto/video)",
+                        "📷 Attach from gallery (photos/videos)"
+                    )
+                ) {
+                    if (!canAttachMedia(room)) return@fullButton
+                    try {
+                        roomGalleryLauncher.launch(
+                            FileChooser.intent(
+                                arrayOf("image/*", "video/*"),
+                                true,
+                                "muse.ai"
+                            )
+                        )
+                    } catch (e: Exception) {
+                        setStatus(
+                            s(
+                                "✗ Galeri tidak bisa dibuka di HP ini.",
+                                "✗ The gallery cannot be opened on this phone."
                             ),
                             error = true
                         )
@@ -19695,6 +19971,7 @@ class MainActivity : AppCompatActivity() {
             fileChooserAccountId == accountId) &&
             (fromPopup == null || fileChooserFromPopup == fromPopup)
         if (match && filePathCallback != null) {
+            fileChooserGeneration++
             filePathCallback?.onReceiveValue(null)
             filePathCallback = null
             fileChooserAccountId = null
@@ -23159,14 +23436,16 @@ class MainActivity : AppCompatActivity() {
             filePathCallback: ValueCallback<Array<Uri>>?,
             fileChooserParams: FileChooserParams?
         ): Boolean {
+            this@MainActivity.fileChooserGeneration++
             this@MainActivity.filePathCallback?.onReceiveValue(null)
             this@MainActivity.filePathCallback = filePathCallback
             this@MainActivity.fileChooserAccountId = accountId
             this@MainActivity.fileChooserFromPopup = isPopup
-            // ACTION_OPEN_DOCUMENT, not createIntent()'s
-            // GET_CONTENT: Photo Picker proxy URIs have unstable
-            // mtime and Chromium rejects the picked photo at
-            // upload (ERR_UPLOAD_FILE_CHANGED). See FileChooser.
+            // Media accepts open the gallery (Photo Picker /
+            // ACTION_PICK); documents keep OPEN_DOCUMENT.
+            // Picks are staged to cache before the callback,
+            // so proxy-URI mtime cannot break the upload.
+            // See FileChooser.
             val intent = fileChooserParams?.let { params ->
                 FileChooser.intent(
                     params.acceptTypes,

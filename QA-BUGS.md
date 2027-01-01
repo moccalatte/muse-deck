@@ -1313,3 +1313,33 @@ touched and critical surfaces. Verify note:
   damaged-conf expectation. Physical leak retest on the
   reporter's device/conf remains UNPROVEN — no file or
   device was supplied; first reports are the canary.
+
+## 2027-01-02 attach media opens file manager, not gallery
+
+- Report: attaching media in Muse Deck opened the file
+  manager (DocumentsUI) instead of the gallery. Root cause
+  was deliberate: ACTION_OPEN_DOCUMENT avoided Photo Picker
+  proxy URIs whose unstable mtime made Chromium refuse the
+  File at upload (ERR_UPLOAD_FILE_CHANGED). The workaround
+  traded the upload bug for a basic UX bug; why-missed:
+  the fix charter proved "upload works" and never asked
+  "does attach open where users expect" (impatient-tapper /
+  first-time-user charter now covers picker destination).
+- Fix: media-only accepts (every resolved type image/* or
+  video/*, specific types included) open the gallery --
+  ACTION_PICK_IMAGES on Android 13+ for wildcard accepts,
+  ACTION_PICK against MediaStore otherwise. Documents,
+  audio, mixed and generic (*/*, empty, unknown extension)
+  accepts keep ACTION_OPEN_DOCUMENT. Every pick is staged
+  to cacheDir/picked-media/<uuid>/<i>/<real name> (512 MiB
+  cap, size-verified, per-file fallback to the original
+  URI) before the page callback, so proxy mtime cannot
+  reach Chromium. Staging is generation-guarded: cancel /
+  sleep / delete / popup-close / destroy during the copy
+  answers null once and the late copy never re-answers.
+- Twins: desktop has no gallery (OS file dialog in the
+  webview, unchanged); headless server dashboard upload
+  unchanged. Regression: tests/gallery-attach.test.mjs,
+  FileChooserTest gallery + stagedName. Physical gallery
+  open + upload on a real phone remains UNPROVEN until
+  canary; CI/emulator are not proof.

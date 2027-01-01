@@ -32,7 +32,7 @@ assert.match(chooser, /ACTION_OPEN_DOCUMENT/);
 assert.match(chooser, /EXTRA_ALLOW_MULTIPLE/);
 assert.match(main, /FileChooser\.intent\(/);
 assert.match(main, /dimuat ulang saat memilih file/);
-ok("android: OPEN_DOCUMENT chooser + honest process-death toast");
+ok("android: gallery/documents chooser + honest process-death toast");
 
 assert.match(voice, /liveAudioTracks/);
 assert.match(voice, /track\.stop\(\)/);

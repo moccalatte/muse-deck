@@ -1,30 +1,42 @@
 package com.musedeck.app
 
 import android.content.Intent
+import android.os.Build
+import android.provider.MediaStore
 
 /**
  * Intent builder for the WebView page file chooser.
  *
- * `FileChooserParams.createIntent()` is ACTION_GET_CONTENT; on
- * Android 13+ an image/video GET_CONTENT is intercepted by the
- * system Photo Picker, whose proxy URIs report an unstable
- * last-modified time. Chromium records the mtime at pick time
- * and then refuses the same File at upload time
- * (ERR_UPLOAD_FILE_CHANGED): the user picked a photo and it
- * never sends. ACTION_OPEN_DOCUMENT (DocumentsUI) returns
- * stable URIs, so build that intent ourselves, honouring the
- * page's accept list and multiple mode. Trade-off: DocumentsUI
- * instead of the Photo Picker grid.
+ * Media-only accepts (image/video) open the gallery: the
+ * system Photo Picker on Android 13+ for wildcard accepts,
+ * ACTION_PICK against MediaStore otherwise (specific types,
+ * older Android). Documents, mixed and generic accepts keep
+ * ACTION_OPEN_DOCUMENT (DocumentsUI) so PDFs/zips stay
+ * reachable.
+ *
+ * Photo Picker proxy URIs report an unstable last-modified
+ * time and Chromium then refuses the File at upload time
+ * (ERR_UPLOAD_FILE_CHANGED). That is why this used to route
+ * everything to DocumentsUI -- users read that as "attach
+ * opens the file manager, not the gallery". The fix is not
+ * to hand the page the proxy URI: MainActivity stages every
+ * picked file into the app cache (stable file, real name)
+ * before answering the page callback.
  *
  * The spec logic is pure (no Android types) so JVM unit tests
  * can pin it; only [intent] touches the framework.
  */
 object FileChooser {
 
+    enum class Picker { GALLERY, DOCUMENTS }
+
     data class Spec(
         val type: String,
         val mimeTypes: List<String>,
-        val multiple: Boolean
+        val multiple: Boolean,
+        val picker: Picker = Picker.DOCUMENTS,
+        // All resolved accepts, for gallery filtering.
+        val accepts: List<String> = emptyList()
     )
 
     // Extension -> MIME for common attach types. Unknown
@@ -110,19 +122,85 @@ object FileChooser {
         @Suppress("NAME_SHADOWING")
         val multiple = multiple || media
         val mimes = mimeTypes(accept)
-        return when {
-            mimes.isNullOrEmpty() -> Spec("*/*", emptyList(), multiple)
-            mimes.size == 1 -> Spec(mimes[0], emptyList(), multiple)
-            else -> Spec("*/*", mimes, multiple)
+        // Gallery only when every resolved accept is image
+        // or video. Audio, documents, mixed and generic
+        // (*/*, empty, unknown extension) stay DocumentsUI:
+        // the gallery cannot show those files at all.
+        val gallery = !mimes.isNullOrEmpty() && mimes.all {
+            it.startsWith("image/") || it.startsWith("video/")
         }
+        val picker = if (gallery) Picker.GALLERY
+            else Picker.DOCUMENTS
+        val accepts = mimes ?: emptyList()
+        return when {
+            mimes.isNullOrEmpty() ->
+                Spec("*/*", emptyList(), multiple, picker, accepts)
+            mimes.size == 1 ->
+                Spec(mimes[0], emptyList(), multiple, picker, accepts)
+            else -> Spec("*/*", mimes, multiple, picker, accepts)
+        }
+    }
+
+    /** Safe cache file name for a staged pick. */
+    fun stagedName(
+        displayName: String?,
+        mimeType: String?,
+        index: Int
+    ): String {
+        val base = (displayName ?: "")
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .filter {
+                it.code >= 32 && it.code != 127 &&
+                    it.code !in 0x202A..0x202E &&
+                    it.code !in 0x2066..0x2069
+            }
+            .trim()
+            .trimStart('.')
+            .trimEnd('.', ' ')
+        val cleanMime = mimeType
+            ?.substringBefore(';')?.trim()?.lowercase()
+        val extFromMime = extensionMime.entries
+            .firstOrNull { it.value == cleanMime }?.key
+        var name = base.ifEmpty {
+            "media-$index" +
+                (extFromMime?.let { ".$it" } ?: "")
+        }
+        // No extension + known mime: append it, or the page
+        // sees File.type "" and may reject a valid photo.
+        if (!name.contains('.') && extFromMime != null) {
+            name = "$name.$extFromMime"
+        }
+        // Cap by UTF-8 bytes, not chars: 120 CJK chars is
+        // 360 bytes and the copy dies on the 255-byte limit.
+        if (name.toByteArray(Charsets.UTF_8).size <= 180) {
+            return name
+        }
+        val dot = name.lastIndexOf('.')
+        val ext = if (dot > 0 && name.length - dot <= 12) {
+            name.substring(dot)
+        } else {
+            extFromMime?.let { ".$it" } ?: ""
+        }
+        var stem = name.removeSuffix(ext)
+        while (stem.isNotEmpty() &&
+            (stem + ext).toByteArray(Charsets.UTF_8).size > 180
+        ) {
+            stem = stem.dropLast(1)
+        }
+        return stem + ext
     }
 
     fun intent(
         accept: Array<String>?,
         multiple: Boolean,
-        host: String? = null
+        host: String? = null,
+        sdkInt: Int = Build.VERSION.SDK_INT
     ): Intent {
         val spec = spec(accept, multiple, host)
+        if (spec.picker == Picker.GALLERY) {
+            return galleryIntent(spec, sdkInt)
+        }
         return Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -131,6 +209,64 @@ object FileChooser {
                 putExtra(
                     Intent.EXTRA_MIME_TYPES,
                     spec.mimeTypes.toTypedArray()
+                )
+            }
+            if (spec.multiple) {
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            }
+        }
+    }
+
+    private fun galleryIntent(spec: Spec, sdkInt: Int): Intent {
+        val wildcardsOnly = spec.accepts.all {
+            it == "image/*" || it == "video/*"
+        }
+        val imageOnly = spec.accepts.all {
+            it.startsWith("image/")
+        }
+        val videoOnly = spec.accepts.all {
+            it.startsWith("video/")
+        }
+        if (sdkInt >= 33 && wildcardsOnly) {
+            // System Photo Picker: the gallery grid users
+            // expect. Mixed image+video = no type filter.
+            return Intent(MediaStore.ACTION_PICK_IMAGES).apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                when {
+                    imageOnly -> type = "image/*"
+                    videoOnly -> type = "video/*"
+                }
+                if (spec.multiple) {
+                    val max = try {
+                        MediaStore.getPickImagesMaxLimit()
+                    } catch (e: Exception) {
+                        100
+                    }
+                    putExtra(
+                        MediaStore.EXTRA_PICK_IMAGES_MAX,
+                        max.coerceIn(2, 100)
+                    )
+                }
+            }
+        }
+        // Older Android, or specific media types the Photo
+        // Picker cannot filter exactly: ACTION_PICK against
+        // MediaStore opens the device gallery app.
+        val collection = when {
+            imageOnly -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            videoOnly -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            else -> MediaStore.Files.getContentUri("external")
+        }
+        return Intent(Intent.ACTION_PICK, collection).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            type = spec.type
+            if (spec.accepts.size > 1 ||
+                (spec.accepts.size == 1 &&
+                    !wildcardsOnly)
+            ) {
+                putExtra(
+                    Intent.EXTRA_MIME_TYPES,
+                    spec.accepts.toTypedArray()
                 )
             }
             if (spec.multiple) {

@@ -3,6 +3,17 @@
 All notable changes to Muse Deck. Release downloads and checksums are on
 [GitHub Releases](https://github.com/moccalatte/muse-deck/releases).
 
+## Unreleased
+
+- **Android attach media opens the gallery.** Image/video
+  accepts now open the system Photo Picker (Android 13+) or
+  the device gallery instead of DocumentsUI; documents,
+  mixed and generic accepts keep the file picker so PDFs
+  and zips stay reachable. Picked files are staged into the
+  app cache under their real name before the page sees them,
+  so the Photo Picker proxy-URI mtime bug
+  (`ERR_UPLOAD_FILE_CHANGED`) cannot break the upload.
+
 ## v0.5.8
 
 - **WireGuard config always routes the full tunnel

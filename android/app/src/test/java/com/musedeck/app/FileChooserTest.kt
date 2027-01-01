@@ -2,6 +2,7 @@ package com.musedeck.app
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FileChooserTest {
@@ -88,5 +89,68 @@ class FileChooserTest {
                 arrayOf("image/*", "nonsense", "", "*/png")
             )
         )
+    }
+
+    @Test
+    fun `media accepts open gallery, rest documents`() {
+        fun picker(vararg accept: String) =
+            FileChooser.spec(arrayOf(*accept), false, "muse.ai").picker
+        assertEquals(
+            FileChooser.Picker.GALLERY,
+            picker("image/*", "video/*")
+        )
+        assertEquals(FileChooser.Picker.GALLERY, picker("image/*"))
+        assertEquals(FileChooser.Picker.GALLERY, picker("video/*"))
+        assertEquals(
+            FileChooser.Picker.GALLERY, picker("image/png")
+        )
+        assertEquals(
+            FileChooser.Picker.GALLERY, picker(".heic", ".mp4")
+        )
+        // Mixed / generic / audio / doc: gallery cannot show
+        // those files, DocumentsUI stays.
+        assertEquals(
+            FileChooser.Picker.DOCUMENTS,
+            picker("image/*", "application/pdf")
+        )
+        assertEquals(
+            FileChooser.Picker.DOCUMENTS, picker("audio/*")
+        )
+        assertEquals(
+            FileChooser.Picker.DOCUMENTS, picker("*/*")
+        )
+        assertEquals(FileChooser.Picker.DOCUMENTS, picker(""))
+        assertEquals(
+            FileChooser.Picker.DOCUMENTS, picker(".xyzunknown")
+        )
+        assertEquals(
+            FileChooser.Picker.DOCUMENTS,
+            FileChooser.spec(null, false).picker
+        )
+    }
+
+    @Test
+    fun `staged name is safe and keeps extension`() {
+        assertEquals(
+            "photo.jpg",
+            FileChooser.stagedName("photo.jpg", "image/jpeg", 0)
+        )
+        assertEquals(
+            "passwd",
+            FileChooser.stagedName("../../etc/passwd", null, 0)
+        )
+        assertEquals(
+            "media-2.png",
+            FileChooser.stagedName(null, "image/png", 2)
+        )
+        assertEquals(
+            "media-1",
+            FileChooser.stagedName("...", null, 1)
+        )
+        val long = FileChooser.stagedName(
+            "a".repeat(200) + ".mp4", "video/mp4", 0
+        )
+        assertTrue(long.length <= 120)
+        assertTrue(long.endsWith(".mp4"))
     }
 }

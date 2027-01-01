@@ -51,9 +51,9 @@ assert.match(main, /pendingMediaList/);
 assert.match(main, /Hapus lampiran \$\{pending\.name\}/);
 assert.match(main, /lampiran terkirim/);
 // The page file chooser keeps the page's own multiple mode via
-// our ACTION_OPEN_DOCUMENT builder (createIntent()'s
-// GET_CONTENT Photo Picker proxy URIs fail upload with
-// ERR_UPLOAD_FILE_CHANGED); createIntent stays only as fallback.
+// FileChooser.intent: media opens the gallery, documents keep
+// OPEN_DOCUMENT, picks are staged to cache so Photo Picker
+// proxy mtime cannot fail the upload.
 assert.match(main, /FileChooser\.intent\(/);
 assert.match(main, /MODE_OPEN_MULTIPLE/);
 ok("bulk multi-file attach: picker, list, per-file remove, partial summary");
