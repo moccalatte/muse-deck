@@ -27,11 +27,12 @@ One release page for every platform, with one `SHA256SUMS.txt`:
 
 | Your device | File to download |
 | --- | --- |
-| Windows 10/11 | `Muse.Deck_0.5.6_x64-setup.exe` (ARM64 `arm64-setup.exe` from the next release) |
-| macOS 14+ | `Muse.Deck_0.5.6_aarch64.dmg` (Apple Silicon) or `_x64.dmg` (Intel) |
-| Linux x64 | `Muse.Deck_0.5.6_amd64.deb` or `_amd64.AppImage` (`.rpm` from the next release) |
-| Linux arm64 | `Muse.Deck_0.5.6_arm64.deb` or `_aarch64.AppImage` (`.rpm` from the next release) |
-| Android 8.0+ | `MuseDeck-0.5.6-android.apk` |
+| Windows 10/11 | `Muse.Deck_0.5.7_x64-setup.exe` or `_arm64-setup.exe` (MSI also attached) |
+| macOS 14+ | `Muse.Deck_0.5.7_aarch64.dmg` (Apple Silicon) or `_x64.dmg` (Intel) |
+| Linux x64 | `Muse.Deck_0.5.7_amd64.deb`, `_amd64.AppImage`, or `_x86_64.rpm` |
+| Linux arm64 | `Muse.Deck_0.5.7_arm64.deb`, `_aarch64.AppImage`, or `_aarch64.rpm` |
+| Android 8.0+ | `MuseDeck-0.5.7-android.apk` |
+| VPS/LXC/container | `MuseDeck-0.5.7-server-slim-linux-amd64.tar.gz` or `-server-full-…` (Docker image archives) |
 
 Installers are not code-signed yet, so your OS may warn once:
 Windows **More info → Run anyway**, macOS right-click → **Open**,
@@ -41,7 +42,7 @@ repository's releases and check `SHA256SUMS.txt` if you want
 proof). Installing over an older version keeps your accounts.
 
 What's in the latest version:
-[v0.5.6 release notes](docs/release-notes/v0.5.6.md) ·
+[v0.5.7 release notes](docs/release-notes/v0.5.7.md) ·
 full history in the [CHANGELOG](CHANGELOG.md).
 
 ## How to use (5 steps)
@@ -120,8 +121,9 @@ full history in the [CHANGELOG](CHANGELOG.md).
 - **Headless Slim & Full for VPS/LXC/container** — no
   GUI/display: accounts run on the host, you drive a light web
   dashboard, auto-approve runs continuously. Slim removes
-  roomchat/projects/broadcast; Full keeps them. Build from
-  source for now (not in releases yet).
+  roomchat/projects/broadcast; Full keeps them. Both ship
+  in the release as Docker image archives (linux/amd64);
+  the LXC/systemd installer is in the repo.
   [Guide](docs/server-hosting.md).
 - **Comforts** — sign-in e-mail autofill, encrypted session
   export/import and backup, custom download folder,

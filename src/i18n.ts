@@ -1299,8 +1299,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   videoClose: { en: "Close", id: "Tutup" },
   whatsNewVideoTitle: { en: "Video clips, counted honestly", id: "Klip video, dihitung jujur" },
   whatsNewVideoBody: {
-    en: "Muse does not publish a video quota, so Deck never shows a made-up remaining number. Instead every account always shows its Video line with clips recorded in Deck (24h / 7d, including zero); tap it for 1h/24h/7d counts with known seconds, your persistent observed ceiling from past blocks, and the weekly token reset read from Usage (labelled separately — not a video reopen promise). Recording is automatic only on desktop and Android, with no manual editing. Sort by “Video: least used” to pick the freshest account. Desktop and Android both have it.",
-    id: "Muse tidak mempublikasikan kuota video, jadi Deck tidak pernah menampilkan angka sisa karangan. Sebagai gantinya tiap akun selalu menampilkan baris Video berisi klip tercatat di Deck (24 jam / 7 hari, termasuk nol); ketuk untuk hitungan 1 jam/24 jam/7 hari plus detik diketahui, plafon teramati persisten dari block sebelumnya, dan reset token mingguan dari Usage (dilabeli terpisah — bukan janji video terbuka lagi). Pencatatan hanya otomatis di desktop dan Android, tanpa edit manual. Urutkan dengan “Video: paling sedikit” untuk memilih akun paling segar. Ada di desktop dan Android.",
+    en: "Muse does not publish a video quota, so Deck never shows a made-up remaining number. Instead every account always shows its Video line with clips recorded in Deck (24h / 7d, including zero); tap it for 1h/24h/7d counts with known seconds, your persistent observed ceiling from past blocks, and the weekly token reset read from Usage (labelled separately — not a video reopen promise). Recording is automatic only on desktop and Android, with no manual editing. Sort by “Video: least used” to pick the freshest account. Desktop and Android both have it. New in v0.5.7: history rendering in stages no longer counts an old clip as a new generation — the baseline settles over several scans first.",
+    id: "Muse tidak mempublikasikan kuota video, jadi Deck tidak pernah menampilkan angka sisa karangan. Sebagai gantinya tiap akun selalu menampilkan baris Video berisi klip tercatat di Deck (24 jam / 7 hari, termasuk nol); ketuk untuk hitungan 1 jam/24 jam/7 hari plus detik diketahui, plafon teramati persisten dari block sebelumnya, dan reset token mingguan dari Usage (dilabeli terpisah — bukan janji video terbuka lagi). Pencatatan hanya otomatis di desktop dan Android, tanpa edit manual. Urutkan dengan “Video: paling sedikit” untuk memilih akun paling segar. Ada di desktop dan Android. Baru di v0.5.7: riwayat yang tampil bertahap tidak lagi menghitung klip lama sebagai generasi baru — baseline menetap lewat beberapa scan dulu.",
   },
   quotaNote: {
     en: "Remaining quota isn't readable by other apps and Muse publishes no video quota — Deck shows session status, weekly tokens from Usage, and clips recorded in Deck instead of inventing a remaining number.",
@@ -1683,16 +1683,16 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   whatsNewSkip: { en: "Skip", id: "Lewati" },
   whatsNewTitle: { en: "What's new", id: "Yang baru" },
   whatsNewBody: {
-    en: "New in v0.5.6: every account has a 🎬 Video 24h / 7d ledger line (clips seen made in Muse Deck, automatic only with no manual editing — not an official remaining quota), sleep-all in one click, a Downloads page, and route/privacy fixes (update traffic re-checks the route, isolation dates/Intl stay honest). Earlier: on Android, downloads save in one tap (long-press or Download — straight to Gallery/Downloads with Open/Share in the banner), chat is clean and full-screen with a slim header and an auto-hiding bottom bar, and the app is lighter on low-end phones. Desktop keeps its save dialog. This short tour also covers session files, weekly tokens, Projects, and Rooms — skip any time, it will not show again.",
-    id: "Baru di v0.5.6: tiap akun punya baris catatan 🎬 Video 24j / 7hari (klip yang terlihat dibuat di Muse Deck, hanya otomatis tanpa edit manual — bukan sisa kuota resmi), tidurkan semua akun sekali klik, halaman Unduhan, dan perbaikan rute/privasi (trafik update mengecek ulang rute, tanggal/Intl isolasi tetap jujur). Sebelumnya: di Android, unduhan tersimpan satu ketuk (tekan lama atau Download — langsung ke Galeri/Unduhan dengan Buka/Bagikan di banner), chat bersih layar penuh dengan header ramping dan bar bawah yang sembunyi sendiri, dan aplikasi lebih ringan di HP kelas bawah. Desktop tetap memakai dialog simpan. Panduan singkat ini juga membahas file sesi, token mingguan, Project, dan Room — lewati kapan saja, tidak akan tampil lagi.",
+    en: "New in v0.5.7: Android account rows show weekly % left plus bonus and media inputs attach many files at once (desktop + Android); the video ledger no longer counts old history clips as new generations; rooms open at the first unread message; auto-approve now sees the unmarked Allow once / Izinkan sekali upload card and clicks the narrowest option; secure-store Add and browser takeover popups work in the account profile; and the release adds Windows ARM64, Linux .rpm, and headless Slim & Full server editions for VPS/LXC. This short tour also covers the earlier essentials (session files, weekly tokens, Projects, and Rooms) — skip any time, it will not show again.",
+    id: "Baru di v0.5.7: baris akun Android menampilkan sisa % mingguan plus bonus dan input media melampirkan banyak file sekaligus (desktop + Android); catatan video tidak lagi menghitung klip riwayat lama sebagai generasi baru; room membuka di pesan belum-dibaca pertama; auto-approve sekarang melihat kartu unggah Izinkan sekali tanpa penanda dan mengeklik pilihan tersempit; popup Tambahkan kartu aman dan takeover browser jalan di profil akun; dan rilis ini menambah Windows ARM64, .rpm Linux, dan edisi server headless Slim & Full untuk VPS/LXC. Panduan singkat ini juga membahas hal penting sebelumnya (file sesi, token mingguan, Project, dan Room) — lewati kapan saja, tidak akan tampil lagi.",
   },
   whatsNewApproveAllTitle: {
     en: "Auto-approve ALL, on by default (DWYOR)",
     id: "Auto-approve SEMUA, nyala secara bawaan (DWYOR)",
   },
   whatsNewApproveAllBody: {
-    en: "No more babysitting approval cards — and no more cards still waiting on you: auto-approve is on by default and approves EVERY recognised card, including send/post/upload, connector writes, delete, payment/checkout, and Always allow. DWYOR: detection can misread a card, every click is logged in the account sheet, and you can turn it off per account there any time. Don't run another watcher on the same account.",
-    id: "Tidak perlu lagi mantengin kartu persetujuan — dan tidak ada lagi kartu yang tetap menunggumu: auto-approve nyala secara bawaan dan menyetujui SEMUA kartu yang dikenali, termasuk kirim/posting/unggah, tulisan konektor, hapus, pembayaran/checkout, dan Always allow. DWYOR: deteksi bisa salah baca kartu, setiap klik tercatat di sheet akun, dan kamu bisa mematikannya per akun di sana kapan saja. Jangan jalankan watcher lain di akun yang sama.",
+    en: "No more babysitting approval cards — and no more cards still waiting on you: auto-approve is on by default and approves EVERY recognised card, including send/post/upload, connector writes, delete, payment/checkout, and Always allow. DWYOR: detection can misread a card, every click is logged in the account sheet, and you can turn it off per account there any time. Don't run another watcher on the same account. New in v0.5.7: the unmarked browser upload card (Allow once / Always allow / Deny, Izinkan sekali / Selalu izinkan / Tolak) is recognised by its exact trio and approved with Allow once, the narrowest option.",
+    id: "Tidak perlu lagi mantengin kartu persetujuan — dan tidak ada lagi kartu yang tetap menunggumu: auto-approve nyala secara bawaan dan menyetujui SEMUA kartu yang dikenali, termasuk kirim/posting/unggah, tulisan konektor, hapus, pembayaran/checkout, dan Always allow. DWYOR: deteksi bisa salah baca kartu, setiap klik tercatat di sheet akun, dan kamu bisa mematikannya per akun di sana kapan saja. Jangan jalankan watcher lain di akun yang sama. Baru di v0.5.7: kartu unggah browser tanpa penanda (Izinkan sekali / Selalu izinkan / Tolak) dikenali dari trio persisnya dan disetujui dengan Izinkan sekali, pilihan tersempit.",
   },
   whatsNewNoVpnTitle: { en: "No VPN/proxy mode, up front", id: "Mode tanpa VPN/proxy, di depan" },
   whatsNewNoVpnBody: {
@@ -1711,13 +1711,13 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   },
   whatsNewStabilityTitle: { en: "Sturdier everywhere", id: "Lebih kokoh di mana-mana" },
   whatsNewStabilityBody: {
-    en: "Downloads keep the right name and extension for every file type — on Android they now save in one tap with an Open/Share banner that never covers the composer, and a page script cannot trigger a save by itself. Android chat is full-screen with a slim header, the account name stays readable on narrow screens at large font, and low-end phones do less periodic page work. Backups are validated before import and the app lock can no longer be bypassed by shortcuts.",
-    id: "Unduhan menjaga nama dan ekstensi yang benar untuk semua jenis file — di Android sekarang tersimpan satu ketuk dengan banner Buka/Bagikan yang tidak menutupi kotak tulis, dan script halaman tidak bisa memicu simpan sendiri. Chat Android layar penuh dengan header ramping, nama akun tetap terbaca di layar sempit dengan font besar, dan HP kelas bawah bekerja lebih ringan secara berkala. Backup divalidasi sebelum impor dan kunci aplikasi tidak bisa lagi ditembus shortcut.",
+    en: "Downloads keep the right name and extension for every file type — on Android they now save in one tap with an Open/Share banner that never covers the composer, and a page script cannot trigger a save by itself. Android chat is full-screen with a slim header, the account name stays readable on narrow screens at large font, and low-end phones do less periodic page work. Backups are validated before import and the app lock can no longer be bypassed by shortcuts. New in v0.5.7: secure-store Add and browser takeover session popups work in the account profile and route, and the release adds Windows ARM64, Linux .rpm, and headless Slim & Full server editions.",
+    id: "Unduhan menjaga nama dan ekstensi yang benar untuk semua jenis file — di Android sekarang tersimpan satu ketuk dengan banner Buka/Bagikan yang tidak menutupi kotak tulis, dan script halaman tidak bisa memicu simpan sendiri. Chat Android layar penuh dengan header ramping, nama akun tetap terbaca di layar sempit dengan font besar, dan HP kelas bawah bekerja lebih ringan secara berkala. Backup divalidasi sebelum impor dan kunci aplikasi tidak bisa lagi ditembus shortcut. Baru di v0.5.7: popup sesi Tambahkan kartu aman dan takeover browser jalan di profil akun dan lewat rute, dan rilis ini menambah Windows ARM64, .rpm Linux, dan edisi server headless Slim & Full.",
   },
   whatsNewRoomTitle: { en: "Room replies + scenarios", id: "Balasan room + skenario" },
   whatsNewRoomBody: {
-    en: "In a room, Reply quotes the exact message, and scenario buttons (Brainstorm, Review, Plan, Decide, Handoff) fill the box with a ready-made @all prompt — nothing sends until you press Send. Agents that check periodically now show when they last checked.",
-    id: "Di room, Balas mengutip pesan yang tepat, dan tombol skenario (Brainstorm, Review, Rencana, Putuskan, Serah terima) mengisi kotak dengan prompt @all siap pakai — tidak ada yang terkirim sebelum kamu tekan Kirim. Agen yang cek berkala sekarang menunjukkan kapan cek terakhirnya.",
+    en: "New in v0.5.7: rooms and DMs open at a divider marking the first unread message, with its count. In a room, Reply quotes the exact message, and scenario buttons (Brainstorm, Review, Plan, Decide, Handoff) fill the box with a ready-made @all prompt — nothing sends until you press Send. Agents that check periodically now show when they last checked.",
+    id: "Baru di v0.5.7: room dan DM membuka di pembatas penanda pesan belum-dibaca pertama, lengkap dengan jumlahnya. Di room, Balas mengutip pesan yang tepat, dan tombol skenario (Brainstorm, Review, Rencana, Putuskan, Serah terima) mengisi kotak dengan prompt @all siap pakai — tidak ada yang terkirim sebelum kamu tekan Kirim. Agen yang cek berkala sekarang menunjukkan kapan cek terakhirnya.",
   },
   whatsNewNotifyTitle: { en: "Room notifications, like Discord", id: "Notifikasi room, seperti Discord" },
   whatsNewNotifyBody: {
@@ -1729,14 +1729,50 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     en: "That is it — same app, fewer surprises. The full list is in the changelog on GitHub.",
     id: "Itu saja — aplikasi yang sama, lebih sedikit kejutan. Daftar lengkapnya ada di changelog di GitHub.",
   },
-  // Announcement board (v0.5.6) — shown on every launch, closing
+  // Announcement board (v0.5.7) — shown on every launch, closing
   // only hides it for the session (see announcement.ts). The
   // Android twin copy lives in AnnouncementBoard.kt; keep in sync.
-  announcementOpen: { en: "What's new in v0.5.6", id: "Yang baru di v0.5.6" },
-  announcementTitle: { en: "Welcome to Muse Deck v0.5.6", id: "Selamat datang di Muse Deck v0.5.6" },
+  announcementOpen: { en: "What's new in v0.5.7", id: "Yang baru di v0.5.7" },
+  announcementTitle: { en: "Welcome to Muse Deck v0.5.7", id: "Selamat datang di Muse Deck v0.5.7" },
   announcementIntro: {
-    en: "New: an automatic-only video ledger per account (desktop + Android), a desktop Downloads page, sleep-all, and a round of route/privacy fixes. Everything from v0.5.5 and v0.5.4 is still below — one-tap Android downloads, clean full-screen chat, downloads for any file, Space pages, voice calls, keep-alive, encrypted session files, and auto-approve ALL by default (DWYOR).",
-    id: "Baru: catatan video hanya-otomatis per akun (desktop + Android), halaman Unduhan di desktop, tidurkan semua, dan serangkaian perbaikan rute/privasi. Semua dari v0.5.5 dan v0.5.4 tetap ada di bawah ini — unduhan Android satu ketuk, chat layar penuh bersih, unduhan file apa pun, halaman Space, panggilan suara, keep-alive, file sesi terenkripsi, dan auto-approve ALL secara bawaan (DWYOR).",
+    en: "New in v0.5.7: Android token row + bulk media attach, a video ledger that no longer counts old history clips, rooms opening at the first unread message, auto-approve for Allow once / Izinkan sekali cards, working secure-store Add + browser takeover popups, Windows ARM64 + Linux .rpm, and headless Slim & Full server editions in the release. Older highlights stay below.",
+    id: "Baru di v0.5.7: baris token Android + lampir media massal, catatan video yang tidak lagi menghitung klip riwayat lama, room membuka di pesan belum-dibaca pertama, auto-approve untuk kartu Izinkan sekali, popup Tambahkan kartu aman + takeover browser yang jalan, Windows ARM64 + .rpm Linux, dan edisi server headless Slim & Full di rilis ini. Sorotan lama tetap ada di bawah.",
+  },
+  announcementSectionV057: { en: "New & fixed in v0.5.7", id: "Baru & diperbaiki di v0.5.7" },
+  announcementAndroidTokenAttachTitle: { en: "Android token row + bulk media attach", id: "Baris token Android + lampir media massal" },
+  announcementAndroidTokenAttachBody: {
+    en: "Android account rows now show weekly % left plus the additional/referral bonus, read from that account's own Muse Usage screen (open Settings › Usage once to fill it in) — the line desktop already had. And in Muse chat on desktop and Android, media file inputs now let you pick many files at once instead of one picker trip per file.",
+    id: "Baris akun Android sekarang menampilkan sisa % mingguan plus bonus tambahan/referral, dibaca dari layar Usage Muse akun itu sendiri (buka Setelan › Usage sekali untuk mengisinya) — baris yang sudah ada di desktop. Dan di chat Muse di desktop dan Android, input file media sekarang bisa memilih banyak file sekaligus, bukan satu-satu lewat pemilih file.",
+  },
+  announcementVideoAccurateTitle: { en: "Video ledger: no false clips from history", id: "Catatan video: tidak ada klip palsu dari riwayat" },
+  announcementVideoAccurateBody: {
+    en: "History rendering in stages no longer counts an old clip as a new generation: the baseline always settles over several scans before anything can record, on desktop and Android. The ledger stays automatic-only and read-only, and still never invents a remaining quota.",
+    id: "Riwayat yang tampil bertahap tidak lagi menghitung klip lama sebagai generasi baru: baseline selalu menetap lewat beberapa scan sebelum apa pun bisa tercatat, di desktop dan Android. Catatannya tetap hanya-otomatis dan hanya tampilan, dan tetap tidak pernah mengarang sisa kuota.",
+  },
+  announcementRoomUnreadTitle: { en: "Rooms open at the first unread message", id: "Room membuka di pesan belum-dibaca pertama" },
+  announcementRoomUnreadBody: {
+    en: "Opening a room or DM (desktop + Android) now lands on a divider marking where unread starts, with the unread count, instead of jumping straight to the bottom. Rooms with nothing unread open at the bottom as before. No setting needed.",
+    id: "Membuka room atau DM (desktop + Android) sekarang mendarat di pembatas penanda awal yang belum dibaca, lengkap dengan jumlahnya, bukan langsung loncat ke bawah. Room tanpa yang belum dibaca membuka di bawah seperti sebelumnya. Tanpa setelan apa pun.",
+  },
+  announcementApproveTrioTitle: { en: "Auto-approve sees Allow once / Izinkan sekali cards", id: "Auto-approve melihat kartu Izinkan sekali" },
+  announcementApproveTrioBody: {
+    en: "The browser upload/permission card — Allow once / Always allow / Deny (Izinkan sekali / Selalu izinkan / Tolak) — renders without Muse's approval marker inside the transcript and was skipped. It is now recognised by its exact trio shape and approved with the narrowest option, Allow once, on desktop, Android, and the headless server editions. Pair-only or context-free widgets in the transcript stay refused.",
+    id: "Kartu unggah/izin browser — Izinkan sekali / Selalu izinkan / Tolak (Allow once / Always allow / Deny) — tampil tanpa penanda persetujuan Muse di dalam transkrip dan sebelumnya terlewat. Sekarang kartu itu dikenali dari bentuk trio persisnya dan disetujui dengan pilihan tersempit, Izinkan sekali, di desktop, Android, dan edisi server headless. Widget sepasang saja atau tanpa konteks di transkrip tetap ditolak.",
+  },
+  announcementSessionPopupsTitle: { en: "Secure-store Add + browser takeover popups work", id: "Popup Tambahkan kartu aman + takeover browser jalan" },
+  announcementSessionPopupsBody: {
+    en: "The Add button on the secure-store card and the browser takeover live view opened session popups asynchronously, which the sign-in/external-link policy rejected — a dead button and an endless spinner. Session popups now stay in the account profile and route with the real host shown, on desktop, Android, and the headless server editions, in every language. External targets still never reach the system browser without a real click, and a blocked route still holds popups.",
+    id: "Tombol Tambahkan di kartu aman dan live view takeover browser membuka popup sesi secara asinkron, yang ditolak kebijakan login/link luar — tombol mati dan spinner tanpa akhir. Popup sesi sekarang tetap di profil akun dan lewat rute dengan host asli ditampilkan, di desktop, Android, dan edisi server headless, di semua bahasa. Target luar tetap tidak pernah sampai ke browser sistem tanpa klik sungguhan, dan rute terblokir tetap menahan popup.",
+  },
+  announcementWinArmRpmTitle: { en: "Windows ARM64 + Linux .rpm", id: "Windows ARM64 + .rpm Linux" },
+  announcementWinArmRpmBody: {
+    en: "This release page also carries a native Windows ARM64 installer (setup + MSI) and .rpm packages for Linux x64 and arm64 (Fedora/RHEL family), alongside Windows x64, macOS, Linux deb/AppImage, and Android. The Linux in-app updater now matches your install format (AppImage/deb/rpm) instead of handing a .deb/.rpm install an AppImage. No iOS build.",
+    id: "Halaman rilis ini juga membawa installer Windows ARM64 native (setup + MSI) dan paket .rpm untuk Linux x64 dan arm64 (keluarga Fedora/RHEL), di samping Windows x64, macOS, deb/AppImage Linux, dan Android. Updater Linux di dalam aplikasi sekarang cocok dengan format instalasimu (AppImage/deb/rpm), bukan memberi AppImage ke instalasi .deb/.rpm. Tidak ada build iOS.",
+  },
+  announcementServerSlimFullTitle: { en: "Headless Slim & Full for VPS/LXC, in the release", id: "Slim & Full headless untuk VPS/LXC, di rilis ini" },
+  announcementServerSlimFullBody: {
+    en: "No GUI/display: accounts run in headless Chromium on your VPS/LXC/container host, driven from a light web dashboard (admin token required, localhost bind by default), auto-approve ALL runs continuously while an account is awake, and the route stays fail-closed with exit-IP proof. Slim removes roomchat/projects/broadcast/prompt library; Full keeps them. This release carries both Docker image archives (linux/amd64) — docker load, then run; the LXC/systemd installer and compose file are in the repo. A physical LXC/VPS install is still unproven by us; first reports are the canary.",
+    id: "Tanpa GUI/display: akun jalan di Chromium headless di host VPS/LXC/container-mu, dikendalikan dari dashboard web ringan (token admin wajib, bind localhost secara bawaan), auto-approve ALL jalan terus selagi akun bangun, dan rute tetap fail-closed dengan bukti IP keluar. Slim membuang roomchat/project/broadcast/pustaka prompt; Full mempertahankannya. Rilis ini membawa kedua arsip image Docker (linux/amd64) — docker load, lalu jalankan; installer LXC/systemd dan file compose ada di repo. Instalasi fisik LXC/VPS masih belum terbukti oleh kami; laporan pertama adalah canary-nya.",
   },
   announcementSectionV056: { en: "New & fixed in v0.5.6", id: "Baru & diperbaiki di v0.5.6" },
   announcementVideoLedgerTitle: { en: "Video ledger: automatic only", id: "Catatan video: hanya otomatis" },
@@ -1919,8 +1955,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   announcementJoinGroup: { en: "Join WhatsApp group ↗", id: "Gabung grup WhatsApp ↗" },
   announcementClose: { en: "Close", id: "Tutup" },
   announcementEveryLaunchNote: {
-    en: "This board shows every time you open Muse Deck v0.5.6. Closing it only hides it for now — reopen it any time with the megaphone button in the left rail.",
-    id: "Papan ini tampil tiap kamu membuka Muse Deck v0.5.6. Menutupnya hanya menyembunyikan untuk sekarang — buka lagi kapan saja lewat tombol megafon di rail kiri.",
+    en: "This board shows every time you open Muse Deck v0.5.7. Closing it only hides it for now — reopen it any time with the megaphone button in the left rail.",
+    id: "Papan ini tampil tiap kamu membuka Muse Deck v0.5.7. Menutupnya hanya menyembunyikan untuk sekarang — buka lagi kapan saja lewat tombol megafon di rail kiri.",
   },
   tourOfferToast: {
     en: "New here? Take the tour in App, backup & lock — or set your app language there.",

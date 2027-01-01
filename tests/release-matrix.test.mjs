@@ -37,6 +37,25 @@ assert.ok(
 );
 ok("release page cannot silently drop the new assets");
 
+// Headless Slim/Full ship in the same release (owner order:
+// every release carries them): server job builds both
+// images, smokes Slim, saves image archives, and the
+// release job needs it + hard-asserts both archives.
+assert.ok(rel.includes("\n  server:"), "release has a server job");
+assert.ok(
+  rel.includes("needs: [build, android, server]"),
+  "release job waits for the server archives",
+);
+assert.ok(rel.includes("EDITION=slim") && rel.includes("EDITION=full"),
+  "both editions built");
+assert.ok(rel.includes("docker save"), "image archives saved");
+assert.ok(
+  rel.includes("MuseDeck-*-server-slim-linux-amd64.tar.gz") &&
+    rel.includes("MuseDeck-*-server-full-linux-amd64.tar.gz"),
+  "release hard-asserts Slim + Full archives",
+);
+ok("release carries Slim + Full server image archives");
+
 const xray = read("scripts/fetch-xray.mjs");
 assert.ok(xray.includes("Xray-windows-arm64-v8a.zip"), "xray arm64 asset");
 assert.ok(xray.includes('"win32-arm64"'), "xray host map");

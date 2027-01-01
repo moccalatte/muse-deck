@@ -1,7 +1,7 @@
 package com.musedeck.app
 
 /**
- * Papan pengumuman v0.5.6 (announcement board).
+ * Papan pengumuman v0.5.7 (announcement board).
  *
  * Sengaja TIDAK digerbangi penanda "sudah dilihat" tersimpan
  * (beda dengan tour "Yang baru" di UiLanguage.kt): papan tampil
@@ -14,7 +14,7 @@ package com.musedeck.app
  * desktop: src/announcement.ts + copy di src/i18n.ts — id dan
  * isi jaga tetap sinkron (tests/announcement-board.test.mjs).
  */
-const val ANNOUNCEMENT_VERSION = "0.5.6"
+const val ANNOUNCEMENT_VERSION = "0.5.7"
 
 /** Tautan gabung komunitas, dibuka di browser sistem. */
 const val ANNOUNCEMENT_JOIN_URL = "https://lynk.id/morphosis"
@@ -35,6 +35,62 @@ data class AnnouncementSection(
 )
 
 val ANNOUNCEMENT_SECTIONS: List<AnnouncementSection> = listOf(
+    AnnouncementSection(
+        id = "v057",
+        titleId = "Baru & diperbaiki di v0.5.7",
+        titleEn = "New & fixed in v0.5.7",
+        items = listOf(
+            AnnouncementItem(
+                id = "android-token-attach",
+                titleId = "Baris token Android + lampir media massal",
+                titleEn = "Android token row + bulk media attach",
+                bodyId = "Baris akun Android sekarang menampilkan sisa % mingguan plus bonus tambahan/referral, dibaca dari layar Usage Muse akun itu sendiri (buka Setelan › Usage sekali untuk mengisinya) — baris yang sudah ada di desktop. Dan di chat Muse di desktop dan Android, input file media sekarang bisa memilih banyak file sekaligus, bukan satu-satu lewat pemilih file.",
+                bodyEn = "Android account rows now show weekly % left plus the additional/referral bonus, read from that account's own Muse Usage screen (open Settings › Usage once to fill it in) — the line desktop already had. And in Muse chat on desktop and Android, media file inputs now let you pick many files at once instead of one picker trip per file."
+            ),
+            AnnouncementItem(
+                id = "video-accurate",
+                titleId = "Catatan video: tidak ada klip palsu dari riwayat",
+                titleEn = "Video ledger: no false clips from history",
+                bodyId = "Riwayat yang tampil bertahap tidak lagi menghitung klip lama sebagai generasi baru: baseline selalu menetap lewat beberapa scan sebelum apa pun bisa tercatat, di desktop dan Android. Catatannya tetap hanya-otomatis dan hanya tampilan, dan tetap tidak pernah mengarang sisa kuota.",
+                bodyEn = "History rendering in stages no longer counts an old clip as a new generation: the baseline always settles over several scans before anything can record, on desktop and Android. The ledger stays automatic-only and read-only, and still never invents a remaining quota."
+            ),
+            AnnouncementItem(
+                id = "room-unread",
+                titleId = "Room membuka di pesan belum-dibaca pertama",
+                titleEn = "Rooms open at the first unread message",
+                bodyId = "Membuka room atau DM (desktop + Android) sekarang mendarat di pembatas penanda awal yang belum dibaca, lengkap dengan jumlahnya, bukan langsung loncat ke bawah. Room tanpa yang belum dibaca membuka di bawah seperti sebelumnya. Tanpa setelan apa pun.",
+                bodyEn = "Opening a room or DM (desktop + Android) now lands on a divider marking where unread starts, with the unread count, instead of jumping straight to the bottom. Rooms with nothing unread open at the bottom as before. No setting needed."
+            ),
+            AnnouncementItem(
+                id = "approve-trio",
+                titleId = "Auto-approve melihat kartu Izinkan sekali",
+                titleEn = "Auto-approve sees Allow once / Izinkan sekali cards",
+                bodyId = "Kartu unggah/izin browser — Izinkan sekali / Selalu izinkan / Tolak (Allow once / Always allow / Deny) — tampil tanpa penanda persetujuan Muse di dalam transkrip dan sebelumnya terlewat. Sekarang kartu itu dikenali dari bentuk trio persisnya dan disetujui dengan pilihan tersempit, Izinkan sekali, di desktop, Android, dan edisi server headless. Widget sepasang saja atau tanpa konteks di transkrip tetap ditolak.",
+                bodyEn = "The browser upload/permission card — Allow once / Always allow / Deny (Izinkan sekali / Selalu izinkan / Tolak) — renders without Muse's approval marker inside the transcript and was skipped. It is now recognised by its exact trio shape and approved with the narrowest option, Allow once, on desktop, Android, and the headless server editions. Pair-only or context-free widgets in the transcript stay refused."
+            ),
+            AnnouncementItem(
+                id = "session-popups",
+                titleId = "Popup Tambahkan kartu aman + takeover browser jalan",
+                titleEn = "Secure-store Add + browser takeover popups work",
+                bodyId = "Tombol Tambahkan di kartu aman dan live view takeover browser membuka popup sesi secara asinkron, yang ditolak kebijakan login/link luar — tombol mati dan spinner tanpa akhir. Popup sesi sekarang tetap di profil akun dan lewat rute dengan host asli ditampilkan, di desktop, Android, dan edisi server headless, di semua bahasa. Target luar tetap tidak pernah sampai ke browser sistem tanpa klik sungguhan, dan rute terblokir tetap menahan popup.",
+                bodyEn = "The Add button on the secure-store card and the browser takeover live view opened session popups asynchronously, which the sign-in/external-link policy rejected — a dead button and an endless spinner. Session popups now stay in the account profile and route with the real host shown, on desktop, Android, and the headless server editions, in every language. External targets still never reach the system browser without a real click, and a blocked route still holds popups."
+            ),
+            AnnouncementItem(
+                id = "winarm-rpm",
+                titleId = "Windows ARM64 + .rpm Linux",
+                titleEn = "Windows ARM64 + Linux .rpm",
+                bodyId = "Halaman rilis ini juga membawa installer Windows ARM64 native (setup + MSI) dan paket .rpm untuk Linux x64 dan arm64 (keluarga Fedora/RHEL), di samping Windows x64, macOS, deb/AppImage Linux, dan Android. Updater Linux di dalam aplikasi sekarang cocok dengan format instalasimu (AppImage/deb/rpm), bukan memberi AppImage ke instalasi .deb/.rpm. Tidak ada build iOS.",
+                bodyEn = "This release page also carries a native Windows ARM64 installer (setup + MSI) and .rpm packages for Linux x64 and arm64 (Fedora/RHEL family), alongside Windows x64, macOS, Linux deb/AppImage, and Android. The Linux in-app updater now matches your install format (AppImage/deb/rpm) instead of handing a .deb/.rpm install an AppImage. No iOS build."
+            ),
+            AnnouncementItem(
+                id = "server-slim-full",
+                titleId = "Slim & Full headless untuk VPS/LXC, di rilis ini",
+                titleEn = "Headless Slim & Full for VPS/LXC, in the release",
+                bodyId = "Tanpa GUI/display: akun jalan di Chromium headless di host VPS/LXC/container-mu, dikendalikan dari dashboard web ringan (token admin wajib, bind localhost secara bawaan), auto-approve ALL jalan terus selagi akun bangun, dan rute tetap fail-closed dengan bukti IP keluar. Slim membuang roomchat/project/broadcast/pustaka prompt; Full mempertahankannya. Rilis ini membawa kedua arsip image Docker (linux/amd64) — docker load, lalu jalankan; installer LXC/systemd dan file compose ada di repo. Instalasi fisik LXC/VPS masih belum terbukti oleh kami; laporan pertama adalah canary-nya.",
+                bodyEn = "No GUI/display: accounts run in headless Chromium on your VPS/LXC/container host, driven from a light web dashboard (admin token required, localhost bind by default), auto-approve ALL runs continuously while an account is awake, and the route stays fail-closed with exit-IP proof. Slim removes roomchat/projects/broadcast/prompt library; Full keeps them. This release carries both Docker image archives (linux/amd64) — docker load, then run; the LXC/systemd installer and compose file are in the repo. A physical LXC/VPS install is still unproven by us; first reports are the canary."
+            )
+        )
+    ),
     AnnouncementSection(
         id = "v056",
         titleId = "Baru & diperbaiki di v0.5.6",

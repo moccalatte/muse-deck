@@ -36,7 +36,7 @@ keeps your accounts.
 | Linux x64 | `Muse.Deck_X.Y.Z_amd64.deb`, `_amd64.AppImage`, or `_x86_64.rpm` |
 | Linux arm64 | `Muse.Deck_X.Y.Z_arm64.deb`, `_aarch64.AppImage`, or `_aarch64.rpm` |
 | Android 8.0+ | `MuseDeck-X.Y.Z-android.apk` |
-| VPS/LXC/container | Headless Slim & Full — see `docs/server-hosting.md` |
+| VPS/LXC/container | `MuseDeck-X.Y.Z-server-slim-linux-amd64.tar.gz` or `-server-full-…` (Docker image archives) — see `docs/server-hosting.md` |
 
 Installers are not code-signed yet: Windows **More info →
 Run anyway**, macOS right-click → **Open**, Android allow

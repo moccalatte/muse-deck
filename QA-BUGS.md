@@ -1193,3 +1193,51 @@ touched and critical surfaces. Verify note:
   smoke); verify-version extended. Status: fixed in tree, NOT released.
   Physical A50/desktop/macOS/WinARM/Fedora/Docker/LXC/live-login gates
   NOT proven.
+
+## 2027-01-01 v0.5.7 release sweep (Exhaustive, Dre waiver)
+
+- Tier Exhaustive (release candidate). Charters: user-aneh
+  personas (impatient tapper, wrong-order, hostile namer,
+  keyboard-only, bad-environment, returning stranger, twin
+  user, installer) over surfaces changed since v0.5.6
+  (Android token row, bulk attach, video settle, WinARM64/
+  rpm + format-aware updater, Slim/Full server, room
+  unread, auto-approve trio, popup session lane) + critical
+  surface. Baseline: node contract suite 99/99 files green,
+  typecheck green, CI green on 67ef0fc (emulator smoke
+  failure pre-existing).
+- HIGH (release completeness): Slim/Full were NOT in
+  release.yml at all — the release page would have shipped
+  without the headless editions despite the standing order
+  that every release carries them. Why missed: new surface
+  shipped its CI job before its release-matrix gate (same
+  mechanism class as the 2027-01-01 exhaustive entry:
+  matrix before behaviour gate, inverted). Fix: server job
+  in release.yml builds both images, smokes Slim
+  (healthz/auth/404), saves linux/amd64 Docker image
+  archives; release job needs it and hard-asserts both
+  archives before checksums. Regression:
+  tests/release-matrix.test.mjs asserts server job +
+  needs + hard-assert (red on the old workflow: 0
+  server-slim assets; green after).
+- MEDIUM (docs honesty): README download table still named
+  v0.5.6 files and "from the next release" for ARM64/rpm;
+  CHANGELOG/README said Slim/Full "not in releases yet".
+  Fixed to v0.5.7 names, no layered wording.
+- Verifier refutation pass (fresh-context subagent not
+  available at this depth; structured self-refutation
+  instead, named honestly): claims attacked — trio twins
+  present in Rust/Kotlin/server, bulk-attach snippet twins
+  byte-identical, room unread divider both platforms,
+  schema.sql copies md5-identical, no secret/WA-group
+  mention in the diff since v0.5.6, version spots all
+  0.5.7 incl. Cargo.lock/server lock/Android code 29.
+- Physical-device + canary gates WAIVED by Dre for v0.5.7
+  only (recorded in docs/verify.md): A50/desktop/macOS/
+  WinARM64/Fedora/LXC-VPS remain UNPROVEN, not claimed.
+- Self-review catch before commit: two Android board-note
+  strings lost their opening quote in the version bump
+  (would have failed Kotlin compile in CI); fixed and
+  re-verified by diff review. Version-string tests updated
+  to 0.5.7 (announcement, whatsnew, fullscreen chrome,
+  video ledger, voice/README, qa regressions).

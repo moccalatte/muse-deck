@@ -221,8 +221,73 @@ jobs:
       tag: ${{ github.ref_name }}
     secrets: inherit
 
+  # Headless Slim/Full server editions ship in the same
+  # release as Docker image archives (linux/amd64): build
+  # both, smoke Slim (healthz + auth gate + Slim 404, same
+  # as CI), then docker save + gzip each edition. A missing
+  # archive fails the release job hard below.
+  server:
+    needs: verify-version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Slim + Full images
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          docker build -f deploy/Dockerfile --build-arg EDITION=slim \
+            -t "muse-deck-slim:${version}" .
+          docker build -f deploy/Dockerfile --build-arg EDITION=full \
+            -t "muse-deck-full:${version}" .
+      - name: Slim image has no roomchat sources, Full does
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          if docker run --rm --entrypoint sh "muse-deck-slim:${version}" \
+              -c 'test -e /app/roomchat-full'; then
+            echo "::error::roomchat sources leaked into Slim"; exit 1
+          fi
+          docker run --rm --entrypoint sh "muse-deck-full:${version}" \
+            -c 'test -d /app/roomchat-full'
+      - name: Boot Slim, health + auth gate smoke
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          docker run -d --name muse-deck-smoke -p 127.0.0.1:8787:8787 \
+            -e MUSE_DECK_ADMIN_TOKEN=release-smoke-token \
+            "muse-deck-slim:${version}"
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8787/healthz && break
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8787/healthz | grep -q '"edition":"slim"'
+          code=$(curl -s -o /dev/null -w '%{http_code}' \
+            http://127.0.0.1:8787/api/state)
+          [ "$code" = "401" ] || { echo "::error::unauthed /api/state = $code"; exit 1; }
+          docker rm -f muse-deck-smoke
+      - name: Save image archives
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          mkdir -p server-assets
+          docker save "muse-deck-slim:${version}" | gzip -9 \
+            > "server-assets/MuseDeck-${version}-server-slim-linux-amd64.tar.gz"
+          docker save "muse-deck-full:${version}" | gzip -9 \
+            > "server-assets/MuseDeck-${version}-server-full-linux-amd64.tar.gz"
+          ls -lh server-assets
+      - name: Upload server image archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: muse-deck-server
+          if-no-files-found: error
+          path: server-assets/*.tar.gz
+
   release:
-    needs: [build, android]
+    needs: [build, android, server]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -247,6 +312,9 @@ jobs:
           # Windows ARM64 + Linux rpm wajib ada mulai rilis
           # berikutnya; gagal keras daripada diam-diam hilang.
           ls *_arm64-setup.exe *_x86_64.rpm *_aarch64.rpm
+          # Slim/Full headless wajib ikut rilis yang sama.
+          ls MuseDeck-*-server-slim-linux-amd64.tar.gz \
+             MuseDeck-*-server-full-linux-amd64.tar.gz
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt

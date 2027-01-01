@@ -867,7 +867,7 @@ ok("copy: voice call TCP-only EN/ID, tour + announcement both platforms");
 // limit is still stated honestly.
 assert.doesNotMatch(readme, /New in \*\*v\d/);
 assert.doesNotMatch(readme, /Since v\d/);
-assert.match(readme, /docs\/release-notes\/v0\.5\.6\.md/);
+assert.match(readme, /docs\/release-notes\/v0\.5\.7\.md/);
 assert.match(readme, /Voice calls work with the VPN on/);
 assert.match(readme, /Auto-approve ALL \(on by default, DWYOR\)/);
 assert.match(readme, /embedded frame on macOS\/Linux/);

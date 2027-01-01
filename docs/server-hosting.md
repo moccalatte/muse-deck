@@ -33,6 +33,22 @@ their logins stay in the profile dir on disk.
 
 ## Docker
 
+From the release page, download
+`MuseDeck-<version>-server-slim-linux-amd64.tar.gz` (or
+`-server-full-…`), load it, and run it:
+
+```sh
+docker load -i MuseDeck-<version>-server-slim-linux-amd64.tar.gz
+docker run -d --name muse-deck-slim \
+  -p 127.0.0.1:8787:8787 \
+  -e MUSE_DECK_ADMIN_TOKEN="<your long random token>" \
+  -v muse-deck-data:/data \
+  muse-deck-slim:<version>
+```
+
+The image archives are linux/amd64. Or build from source
+with compose:
+
 ```sh
 export MUSE_DECK_ADMIN_TOKEN="$(openssl rand -hex 24)"
 docker compose -f deploy/docker-compose.yml up -d muse-deck-slim

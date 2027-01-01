@@ -1,4 +1,4 @@
-// v0.5.6 announcement board structure.
+// v0.5.7 announcement board structure.
 //
 // Deliberately NOT gated by a persisted "seen" flag (unlike the
 // What's-new tour in whatsnew.ts): the board shows on every app
@@ -12,7 +12,7 @@
 // be unit-tested without the app: tests/announcement-board.test.mjs.
 // The Android twin is AnnouncementBoard.kt — keep ids in sync.
 
-export const ANNOUNCEMENT_VERSION = "0.5.6";
+export const ANNOUNCEMENT_VERSION = "0.5.7";
 
 /** Community join link, opened in the system browser. */
 export const ANNOUNCEMENT_JOIN_URL = "https://lynk.id/morphosis";
@@ -34,6 +34,19 @@ function item(id: string, key: string): AnnouncementItem {
 }
 
 export const ANNOUNCEMENT_SECTIONS: AnnouncementSection[] = [
+  {
+    id: "v057",
+    titleKey: "announcementSectionV057",
+    items: [
+      item("android-token-attach", "announcementAndroidTokenAttach"),
+      item("video-accurate", "announcementVideoAccurate"),
+      item("room-unread", "announcementRoomUnread"),
+      item("approve-trio", "announcementApproveTrio"),
+      item("session-popups", "announcementSessionPopups"),
+      item("winarm-rpm", "announcementWinArmRpm"),
+      item("server-slim-full", "announcementServerSlimFull"),
+    ],
+  },
   {
     id: "v056",
     titleKey: "announcementSectionV056",

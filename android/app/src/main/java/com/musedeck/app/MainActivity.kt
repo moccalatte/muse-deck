@@ -928,7 +928,7 @@ class MainActivity : AppCompatActivity() {
     private var agentProbeCursor: Int = 0
     private var tourMode: TourMode = TourMode.FIRST_RUN
     private var pendingWhatsNew: Boolean = false
-    // Papan pengumuman v0.5.6: paksa tampil tiap aplikasi dibuka,
+    // Papan pengumuman v0.5.7: paksa tampil tiap aplikasi dibuka,
     // tanpa penanda "sudah dilihat" — tutup hanya untuk sesi ini,
     // tombol ✨ di header Chat membukanya lagi (AnnouncementBoard.kt).
     private var announcementDialog: AlertDialog? = null
@@ -1996,7 +1996,7 @@ class MainActivity : AppCompatActivity() {
             pendingRoomDmPeer = null
             openRoomFromNotification(slug, dmPeer)
         }
-        // Papan pengumuman v0.5.6 dipaksa tampil tiap launch.
+        // Papan pengumuman v0.5.7 dipaksa tampil tiap launch.
         // Tour pertama (pengguna baru) jalan dulu supaya papan
         // dibaca dalam bahasa pilihan dan tidak menumpuk tour;
         // tour "Yang baru" sekali-tampil menunggu di belakang
@@ -4116,8 +4116,8 @@ class MainActivity : AppCompatActivity() {
                     "Downloads & folder — your downloaded files"
                 ),
                 "✨ " + s(
-                    "Yang baru di v0.5.6 — buka papan pengumuman",
-                    "What's new in v0.5.6 — open the announcement board"
+                    "Yang baru di v0.5.7 — buka papan pengumuman",
+                    "What's new in v0.5.7 — open the announcement board"
                 )
             ),
             negativeLabel = s("Batal", "Cancel")
@@ -21324,7 +21324,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Papan pengumuman v0.5.6: dipaksa tampil tiap aplikasi
+     * Papan pengumuman v0.5.7: dipaksa tampil tiap aplikasi
      * dibuka, tanpa penanda "sudah dilihat" tersimpan. Menutup
      * (tombol Tutup / Back / ketuk luar) hanya menyembunyikan
      * untuk sesi ini; launch berikutnya tampil lagi, dan tombol
@@ -21388,11 +21388,11 @@ class MainActivity : AppCompatActivity() {
             label(
                 s(
                     "Papan ini tampil tiap kamu membuka Muse Deck " +
-                        "v0.5.6. Menutupnya hanya menyembunyikan " +
+                        "v0.5.7. Menutupnya hanya menyembunyikan " +
                         "untuk sekarang — buka lagi kapan saja " +
                         "lewat menu ⋮ di atas tab Chat.",
                     "This board shows every time you open Muse " +
-                        "Deck v0.5.6. Closing it only hides it " +
+                        "Deck v0.5.7. Closing it only hides it " +
                         "for now — reopen it any time with the " +
                         "⋮ menu above the Chat tab."
                 ),
@@ -21402,8 +21402,8 @@ class MainActivity : AppCompatActivity() {
         val dialog = AlertDialog.Builder(this)
             .setTitle(
                 s(
-                    "Selamat datang di Muse Deck v0.5.6",
-                    "Welcome to Muse Deck v0.5.6"
+                    "Selamat datang di Muse Deck v0.5.7",
+                    "Welcome to Muse Deck v0.5.7"
                 )
             )
             .setView(ScrollView(this).apply { addView(container) })
@@ -21470,36 +21470,31 @@ class MainActivity : AppCompatActivity() {
     private fun whatsNewSteps(): List<TourStep> = listOf(
         TourStep(
             s(
-                "Yang baru: catatan video per akun",
-                "What's new: per-account video ledger"
+                "Yang baru di v0.5.7",
+                "What's new in v0.5.7"
             ),
             s(
-                "Baru di v0.5.6: tiap akun punya baris " +
-                    "\uD83C\uDFAC Video 24j / 7hari di daftar " +
-                    "akun — klip yang terlihat dibuat di Muse " +
-                    "Deck, bukan sisa kuota resmi (Muse tidak " +
-                    "menerbitkan angka sisa). Ketuk barisnya " +
-                    "untuk rincian dan tanda bila akun " +
-                    "terkena batas video beserta perkiraan " +
-                    "kapan bisa lagi. Pencatatannya hanya " +
-                    "otomatis — tidak ada edit manual. " +
-                    "Baru juga: tombol tidurkan semua " +
-                    "akun sekali ketuk, dan perbaikan " +
-                    "rute/privasi (trafik update " +
-                    "mengecek ulang rute).",
-                "New in v0.5.6: every account has a " +
-                    "\uD83C\uDFAC Video 24h / 7d line in the " +
-                    "account list — clips seen made in Muse " +
-                    "Deck, not an official remaining quota " +
-                    "(Muse publishes no remaining number). " +
-                    "Tap the line for details and a " +
-                    "marker when the account hits the " +
-                    "video limit with an estimated time it " +
-                    "can generate again. Tracking is " +
-                    "automatic only — no manual editing. " +
-                    "Also new: sleep all accounts in one " +
-                    "tap, and route/privacy fixes (update " +
-                    "traffic re-checks the route)."
+                "Baru di v0.5.7: baris akun menampilkan sisa % mingguan " +
+                "plus bonus (buka Setelan › Usage sekali untuk mengisinya) " +
+                "dan input media bisa melampirkan banyak file sekaligus. " +
+                "Catatan video tidak lagi menghitung klip riwayat lama " +
+                "sebagai generasi baru. Room membuka di pesan belum-dibaca " +
+                "pertama. Auto-approve melihat kartu Izinkan sekali / " +
+                "Selalu izinkan / Tolak dan mengeklik Izinkan sekali. " +
+                "Popup Tambahkan kartu aman dan takeover browser jalan di " +
+                "profil akun. Rilis ini juga menambah Windows ARM64, .rpm " +
+                "Linux, dan edisi server headless Slim & Full untuk " +
+                "VPS/LXC.",
+                "New in v0.5.7: account rows show weekly % left plus bonus " +
+                "(open Settings › Usage once to fill it in) and media " +
+                "inputs attach many files at once. The video ledger no " +
+                "longer counts old history clips as new generations. Rooms " +
+                "open at the first unread message. Auto-approve sees the " +
+                "Allow once / Always allow / Deny card and clicks Allow " +
+                "once. Secure-store Add and browser takeover popups work " +
+                "in the account profile. This release also adds Windows " +
+                "ARM64, Linux .rpm, and headless Slim & Full server " +
+                "editions for VPS/LXC."
             )
         ),
         TourStep(

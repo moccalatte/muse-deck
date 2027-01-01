@@ -3,7 +3,7 @@
 All notable changes to Muse Deck. Release downloads and checksums are on
 [GitHub Releases](https://github.com/moccalatte/muse-deck/releases).
 
-## Unreleased
+## v0.5.7
 
 - **Secure-store and browser-takeover popups work.** The
   "Add" button on the secure-store card and the browser
@@ -51,11 +51,12 @@ All notable changes to Muse Deck. Release downloads and checksums are on
   wireproxy. Login cookie is HttpOnly, failed logins are
   rate-limited, removing an account erases its login profile,
   and a corrupt state file is backed up, never overwritten.
-  Build from source; not in releases yet, and a physical
-  LXC/VPS install is still unproven. See
+  Both editions ship in the release as Docker image
+  archives (linux/amd64, `docker load` then run); a
+  physical LXC/VPS install is still unproven. See
   `docs/server-hosting.md`.
 - **Windows ARM64 + Linux .rpm join the release matrix.**
-  From the next release, one page also carries a native
+  One page also carries a native
   Windows ARM64 installer (NSIS + MSI) and `.rpm` packages
   for Linux x64 and arm64 (Fedora/RHEL family), alongside
   the existing Windows x64, macOS, Linux deb/AppImage and

@@ -146,3 +146,25 @@ explicitly waived by Dre, waiver recorded here.
   a live account page, long-card auto-approve. Node
   suite + typecheck/build + cargo fmt/clippy/test are
   the proof that exists; do not claim physical proof.
+
+- Current status (2027-01-01, v0.5.7): **WAIVER recorded —
+  Dre ordered the v0.5.7 release** ("Kalo udah sempurna
+  dan qa_fix_loop terbaru silakan rilis. Sampe tuntas,
+  jangan nanya lagi", 2027-01-01 22:15 WIB) without
+  waiting for the physical-device/canary gates. The gates
+  are waived for this release only, not satisfied: the
+  following remain UNPROVEN on physical hardware and must
+  not be claimed as proven — real Android phone (incl.
+  low-end/Galaxy A50 class): token row, bulk attach, room
+  unread landing, Izinkan sekali trio click, secure-store
+  Add / takeover popup, video baseline; real desktop
+  install/upgrade on Windows x64, Windows ARM64, macOS
+  (arm64 + Intel), Linux x64/arm64 deb/AppImage and
+  Fedora-family rpm (incl. format-aware updater); headless
+  Slim/Full on a physical LXC/VPS host (Docker image
+  archives are linux/amd64 only this release; CI build +
+  Slim boot smoke is the proof that exists). Node contract
+  suite + typecheck/build + CI matrix are the proof that
+  exists; first user reports are the canary, previous
+  release (v0.5.6) is the rollback. Next release: gates
+  apply again unless Dre waives again on the record.

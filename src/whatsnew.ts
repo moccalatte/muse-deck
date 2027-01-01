@@ -11,7 +11,13 @@
 // without the app: tests/whatsnew.test.mjs.
 
 /** Release whose features the current What's-new tour describes.
- *  v0.5.6: video ledger on desktop + Android (clips
+ *  v0.5.7: Android weekly token + bonus row, bulk media
+ *  attach, video baseline settle (no false clips from staged
+ *  history), rooms open at first unread, auto-approve sees
+ *  the unmarked Allow once / Izinkan sekali trio,
+ *  secure-store Add + browser-takeover session popups,
+ *  Windows ARM64 + Linux rpm, headless Slim & Full in the
+ *  release. On top of v0.5.6: video ledger on desktop + Android (clips
  *  recorded in Deck, blocked estimate, least-used sort;
  *  automatic-only on both platforms), desktop Downloads
  *  page, sleep-all, and the sweep fixes, on top of the
@@ -27,7 +33,7 @@
  *  and Room (Supabase setup, replies/scenarios, notifications)
  *  — plus the stability/privacy audit. The tour steps live in
  *  main.ts (WHATS_NEW_STEPS); keep them in sync with this note. */
-export const WHATS_NEW_VERSION = "0.5.6";
+export const WHATS_NEW_VERSION = "0.5.7";
 
 /** Compare dotted numeric versions: -1, 0 or 1. Non-numeric or
  *  missing parts count as 0, so a damaged stored value can never
