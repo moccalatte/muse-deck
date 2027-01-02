@@ -16,7 +16,19 @@ import java.io.StringReader
  */
 class TunnelManager(context: Context) {
     private val appContext = context.applicationContext
-    private val backend = GoBackend(appContext)
+
+    // Built on first start only: constructing GoBackend loads
+    // the WireGuard native library, and a Direct/no-VPN user
+    // (or a blocked startup that never connects) should never
+    // pay that RAM/startup cost. stop()/isUp() before the
+    // first start are honest no-ops, not a reason to build it.
+    @Volatile
+    private var backend: GoBackend? = null
+
+    private fun backend(): GoBackend =
+        backend ?: synchronized(this) {
+            backend ?: GoBackend(appContext).also { backend = it }
+        }
 
     /** Dipanggil library saat keadaan tunnel berubah (mis. dimatikan sistem). */
     var onTunnelStateChanged: ((Tunnel.State) -> Unit)? = null
@@ -45,7 +57,7 @@ class TunnelManager(context: Context) {
             )
         }
         try {
-            backend.setState(tunnel, Tunnel.State.UP, config)
+            backend().setState(tunnel, Tunnel.State.UP, config)
         } catch (e: Exception) {
             throw WgConfException(
                 "Tunnel gagal dinyalakan: ${e.message ?: "alasan tidak dikenal"}. " +
@@ -56,15 +68,18 @@ class TunnelManager(context: Context) {
 
     /** Matikan tunnel. Aman dipanggil walau sudah mati. Thread latar. */
     fun stop() {
+        // Never started: nothing to stop, and building the
+        // backend just to stop it defeats the lazy load.
+        val existing = backend ?: return
         try {
-            backend.setState(tunnel, Tunnel.State.DOWN, null)
+            existing.setState(tunnel, Tunnel.State.DOWN, null)
         } catch (e: Exception) {
             // Sudah mati / backend belum siap: abaikan, keadaan akhir tetap mati.
         }
     }
 
     fun isUp(): Boolean = try {
-        backend.getState(tunnel) == Tunnel.State.UP
+        backend?.getState(tunnel) == Tunnel.State.UP
     } catch (e: Exception) {
         false
     }

@@ -10,6 +10,10 @@ EnvironmentFile=/etc/muse-deck-server.env
 ExecStart=/usr/bin/node server.mjs
 Restart=on-failure
 RestartSec=5
+# Bound log spam; journald rotation itself is system-wide
+# (SystemMaxUse in journald.conf — see docs/server-hosting.md).
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=1000
 MemoryMax=2G
 CPUQuota=100%
 NoNewPrivileges=true

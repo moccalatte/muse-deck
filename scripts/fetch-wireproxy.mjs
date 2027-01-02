@@ -75,7 +75,13 @@ async function buildWindowsArm64(root) {
     console.log(`[wireproxy] building ${VERSION} for windows/arm64`);
     execFileSync(
       "go",
-      ["install", `github.com/windtf/wireproxy/cmd/wireproxy@${VERSION}`],
+      // -s -w strips the symbol table and DWARF debug info:
+      // the sidecar ships in every installer and nothing here
+      // ever debugs it by symbol. (Prebuilt targets already
+      // arrive stripped from upstream; this is the one binary
+      // we compile ourselves.)
+      ["install", "-ldflags=-s -w",
+        `github.com/windtf/wireproxy/cmd/wireproxy@${VERSION}`],
       {
         stdio: "inherit",
         env: {

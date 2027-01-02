@@ -367,6 +367,11 @@ struct AppState {
     /// after a restart an old notification click just focuses the app.
     room_notification_targets: Mutex<std::collections::HashMap<u64, String>>,
     room_notification_seq: AtomicU64,
+    /// Account ids whose background webview creation is queued
+    /// on the stagger thread (see ensure_account_webviews), so
+    /// a second ensure (route apply landing mid-stagger) does
+    /// not queue duplicates. Memory only.
+    webview_stagger_pending: Mutex<std::collections::HashSet<String>>,
     /// Coalescing counters for `emit_state` / deferred state
     /// saves: a burst (account rotation, page loads, approval
     /// signals) collapses into one snapshot emit / one fsync'd
@@ -2754,9 +2759,38 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
     Ok(())
 }
 
+/// Delay before creating the `index`-th (0-based) queued
+/// background webview, out of `total` queued. One renderer
+/// spawn every ~300 ms spreads the startup CPU/RAM spike of
+/// many awake accounts, but the last account is never pushed
+/// past ~3 s: background accounts owe radar/auto-approve, so
+/// the stagger is a ramp, not a queue that grows with count.
+fn webview_stagger_delay_ms(index: usize, total: usize) -> u64 {
+    if total == 0 {
+        return 0;
+    }
+    let step = (3_000 / total as u64).clamp(1, 300);
+    (index as u64 + 1) * step
+}
+
 /// Make sure every account has its (single, permanent) webview.
 /// Returns the labels that already existed, so callers can reload those
 /// after a route change without double-loading fresh ones.
+///
+/// The active account (or the first awake one) is created
+/// synchronously, exactly as before. When two or more
+/// background webviews are missing at once — the startup shape
+/// — their creation is staggered on a thread instead of
+/// spawning every renderer in one burst; a single missing
+/// background webview keeps the old synchronous path. A queued
+/// webview is created from state re-read at its turn, so a
+/// sleep/delete/route/lock change landing mid-stagger is
+/// honoured by create_account_webview's own gates (sleeping
+/// accounts are refused, pages stay hidden while the route is
+/// blocked or the app locked — fail-closed is unchanged, and
+/// switching to a queued account still creates it immediately
+/// in switch_account). Fresh webviews embed the then-current
+/// isolation config, so route applies need no reload for them.
 fn ensure_account_webviews(app: &AppHandle) -> Result<Vec<String>, String> {
     let (mut accounts, active_account_id) = {
         let state = app.state::<AppState>();
@@ -2772,6 +2806,7 @@ fn ensure_account_webviews(app: &AppHandle) -> Result<Vec<String>, String> {
     // is the user's RAM control.
     accounts.sort_by_key(|a| Some(&a.id) != active_account_id.as_ref());
     let mut existing = Vec::new();
+    let mut missing: Vec<Account> = Vec::new();
     for account in &accounts {
         if account.sleeping {
             continue; // no webview, no memory; profile stays on disk
@@ -2779,9 +2814,113 @@ fn ensure_account_webviews(app: &AppHandle) -> Result<Vec<String>, String> {
         if app.get_webview(&account_label(&account.id)).is_some() {
             existing.push(account_label(&account.id));
         } else {
-            create_account_webview(app, account)?;
+            missing.push(account.clone());
         }
     }
+    // First missing (the active account when it is awake) now;
+    // the rest are background.
+    let mut background: Vec<Account> = Vec::new();
+    for (i, account) in missing.into_iter().enumerate() {
+        if i == 0 {
+            create_account_webview(app, &account)?;
+        } else {
+            background.push(account);
+        }
+    }
+    if background.len() < 2 {
+        for account in &background {
+            create_account_webview(app, account)?;
+        }
+        return Ok(existing);
+    }
+    // Claim the queued ids so a concurrent ensure (route apply
+    // landing mid-stagger) queues no duplicates; already-claimed
+    // accounts are simply left to the running stagger.
+    let queued: Vec<String> = {
+        let state = app.state::<AppState>();
+        let mut pending = state.webview_stagger_pending.lock().unwrap();
+        background
+            .iter()
+            .map(|a| a.id.clone())
+            .filter(|id| pending.insert(id.clone()))
+            .collect()
+    };
+    if queued.is_empty() {
+        return Ok(existing);
+    }
+    let total = queued.len();
+    let app_stagger = app.clone();
+    std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        let mut reported = false;
+        for (index, account_id) in queued.iter().enumerate() {
+            let delay = std::time::Duration::from_millis(webview_stagger_delay_ms(index, total));
+            if let Some(wait) = delay.checked_sub(started.elapsed()) {
+                std::thread::sleep(wait);
+            }
+            // Window gone = app shutting down: stop quietly,
+            // releasing every remaining claim.
+            if app_stagger.get_window("main").is_none() {
+                let state = app_stagger.state::<AppState>();
+                let mut pending = state.webview_stagger_pending.lock().unwrap();
+                for id in &queued[index..] {
+                    pending.remove(id);
+                }
+                return;
+            }
+            // Re-read: the account may have been slept, deleted,
+            // or already created by a switch meanwhile.
+            let fresh = {
+                let state = app_stagger.state::<AppState>();
+                let store = state.store.lock().unwrap();
+                store
+                    .state
+                    .accounts
+                    .iter()
+                    .find(|a| &a.id == account_id)
+                    .cloned()
+            };
+            if let Some(account) = fresh {
+                if !account.sleeping {
+                    if let Err(e) = create_account_webview(&app_stagger, &account) {
+                        // Surface once, like the synchronous path
+                        // did via the caller; keep staggering the
+                        // rest — each account is independent, and
+                        // the claim release below lets a later
+                        // ensure retry this one.
+                        if !reported {
+                            reported = true;
+                            let state = app_stagger.state::<AppState>();
+                            let data_dir = {
+                                let store = state.store.lock().unwrap();
+                                store.data_dir().to_path_buf()
+                            };
+                            diag::write_startup_error(
+                                &data_dir,
+                                env!("CARGO_PKG_VERSION"),
+                                "account webview",
+                                &e,
+                            );
+                            set_message(
+                                &app_stagger,
+                                Some(format!(
+                                    "{e} Details were written to {} — attach that file when reporting this.",
+                                    diag::startup_error_path(&data_dir).display()
+                                )),
+                            );
+                            emit_state(&app_stagger);
+                        }
+                    }
+                }
+            }
+            let state = app_stagger.state::<AppState>();
+            state
+                .webview_stagger_pending
+                .lock()
+                .unwrap()
+                .remove(account_id);
+        }
+    });
     Ok(existing)
 }
 
@@ -10236,6 +10375,7 @@ pub fn run() {
                 new_chat_tracking: Mutex::new(None),
                 room_notification_targets: Mutex::new(std::collections::HashMap::new()),
                 room_notification_seq: AtomicU64::new(0),
+                webview_stagger_pending: Mutex::new(std::collections::HashSet::new()),
                 emit_generation: AtomicU64::new(0),
                 emit_worker_active: AtomicBool::new(false),
                 save_generation: AtomicU64::new(0),
@@ -10701,6 +10841,27 @@ mod tests {
         let b = clamp_bounds(44.0, 36.0, 376.0, 695.0, 420.0, 753.0);
         assert_eq!((b.x, b.width), (44.0, 376.0));
         assert_eq!(b.y + b.height, 753.0 - STATUS_STRIP_HEIGHT);
+    }
+
+    #[test]
+    fn webview_stagger_ramps_and_caps() {
+        // No queue, no delay.
+        assert_eq!(webview_stagger_delay_ms(0, 0), 0);
+        // Few background accounts: one spawn every 300 ms.
+        assert_eq!(webview_stagger_delay_ms(0, 2), 300);
+        assert_eq!(webview_stagger_delay_ms(1, 2), 600);
+        assert_eq!(webview_stagger_delay_ms(9, 10), 3_000);
+        // Many: the ramp compresses, last never past ~3 s
+        // (background radar/auto-approve is owed, not deferred
+        // indefinitely), and delays stay strictly increasing.
+        for total in [11usize, 20, 50, 200] {
+            let delays: Vec<u64> = (0..total)
+                .map(|i| webview_stagger_delay_ms(i, total))
+                .collect();
+            assert!(delays.windows(2).all(|w| w[0] < w[1]), "total {total}");
+            assert!(*delays.last().unwrap() <= 3_000, "total {total}");
+            assert!(delays[0] >= 1, "total {total}");
+        }
     }
 
     #[test]

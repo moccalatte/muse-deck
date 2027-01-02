@@ -765,6 +765,14 @@ object RoomNotifyEngine {
                 it.override == RoomNotifyOverride.MENTIONS
         }
 
+    /**
+     * Saved-room count for the worker gate; null when the
+     * list cannot be read (see [loadRooms]).
+     */
+    fun savedRoomCount(context: Context): Int? =
+        loadRooms(context.applicationContext, Store(context))
+            ?.size
+
     fun totalUnread(context: Context): Int =
         readStates(context.applicationContext).values
             .sumOf { it.unread }
@@ -801,7 +809,8 @@ object RoomNotifyEngine {
 /**
  * Background room check when the app process is gone. About
  * every 15 minutes with network (WorkManager floor); scheduled
- * only while the global mode is not muted, cancelled on mute.
+ * only while rooms exist and the mode can alert;
+ * cancelled on mute or when the last room goes away.
  * Unread still updates on the next in-app tick either way.
  */
 class RoomNotifyWorker(
@@ -811,10 +820,19 @@ class RoomNotifyWorker(
 
     override fun doWork(): Result {
         val store = Store(applicationContext)
-        if (parseRoomNotifyMode(store.roomNotifyModeRaw) ==
-                RoomNotifyMode.MUTED &&
-            !RoomNotifyEngine.hasAlertingOverride(applicationContext)
+        if (!roomNotifyWorkNeeded(
+                parseRoomNotifyMode(store.roomNotifyModeRaw),
+                RoomNotifyEngine.hasAlertingOverride(
+                    applicationContext
+                ),
+                RoomNotifyEngine.savedRoomCount(applicationContext)
+            )
         ) {
+            // Zero rooms / muted: also cancel so a schedule
+            // made before the last room was removed does not
+            // keep waking the process every 15 minutes.
+            WorkManager.getInstance(applicationContext)
+                .cancelUniqueWork(WORK_NAME)
             return Result.success()
         }
         RoomNotifyEngine.checkNow(applicationContext) {
@@ -831,9 +849,11 @@ class RoomNotifyWorker(
         /** Schedule/cancel to match the global mode. Idempotent. */
         fun syncSchedule(context: Context) {
             val store = Store(context)
-            if (parseRoomNotifyMode(store.roomNotifyModeRaw) ==
-                    RoomNotifyMode.MUTED &&
-                !RoomNotifyEngine.hasAlertingOverride(context)
+            if (!roomNotifyWorkNeeded(
+                    parseRoomNotifyMode(store.roomNotifyModeRaw),
+                    RoomNotifyEngine.hasAlertingOverride(context),
+                    RoomNotifyEngine.savedRoomCount(context)
+                )
             ) {
                 WorkManager.getInstance(context)
                     .cancelUniqueWork(WORK_NAME)

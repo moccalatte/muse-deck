@@ -11,7 +11,7 @@ import { randomBytes } from "node:crypto";
 import { Engine } from "./engine.mjs";
 import { editionOf, featureAllowed, tokenMatches, sanitizeId, sanitizeName,
   normalizeRoute, routeProofVerdict, validateIsolation, validateState,
-  videoWindows, maxActiveOf, RateLimiter, clientKeyOf } from "./lib.mjs";
+  videoWindows, maxActiveOf, RateLimiter, clientKeyOf, sequentialWake } from "./lib.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const EDITION = editionOf();
@@ -26,6 +26,17 @@ if (!TOKEN && process.env.MUSE_DECK_ALLOW_NO_AUTH !== "1") {
 }
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const engine = new Engine({ dataDir: DATA, maxActive: maxActiveOf(), log });
+// Listen-first boot state: the dashboard/healthz answer while the
+// engine probes Chromium and the stored route re-proves in the
+// background. Fail-closed is unchanged — routeProof starts null,
+// so every wake is refused until proof lands. Route applies and
+// wakes wait for engineReady instead of failing on a half-booted
+// engine; a user route change / sleep-all cancels boot auto-wake
+// so the queue never outlives the operator's decision.
+let engineReadyResolve;
+const engineReady = new Promise((r) => { engineReadyResolve = r; });
+let userRouteTouched = false;
+let autoWakeCancelled = false;
 const authLimiter = new RateLimiter({ max: 10, windowMs: 5 * 60_000 });
 
 const statePath = path.join(DATA, "state.json");
@@ -141,6 +152,7 @@ function applyRoute(route) {
   // apply must see "not proven", not the stale proof.
   state.routeProof = null;
   return routeLocked(async () => {
+    await engineReady; // proof needs the engine; boot resolves this
     state.route = route.mode === "wireguard" ? { mode: "wireguard", conf: route.conf }
       : route.mode === "proxy" ? { mode: "proxy", url: route.url } : route;
     proxyUrl = null;
@@ -299,6 +311,7 @@ const server = createServer(async (req, res) => {
       method(["POST"]);
       const route = normalizeRoute(body);
       if (route.error) return json(res, 400, { error: route.error });
+      userRouteTouched = true; autoWakeCancelled = true;
       return json(res, 200, { proof: await applyRoute(route) });
     }
     if (p === "/api/accounts") {
@@ -326,6 +339,7 @@ const server = createServer(async (req, res) => {
         // the account or launch on a stale proof. The launch
         // promise is wrapped so the lock releases before it
         // settles (a queued sleep can still cancel the launch).
+        await engineReady;
         const reserved = await accountLocked(acct.id, async () => {
           if (!state.accounts.some((a) => a.id === acct.id))
             throw new HttpError(404, "no such account");
@@ -383,7 +397,7 @@ const server = createServer(async (req, res) => {
       }
       return json(res, 404, { error: "unknown account action" });
     }
-    if (p === "/api/sleep-all") { method(["POST"]); await engine.sleepAll(); return json(res, 200, { ok: true }); }
+    if (p === "/api/sleep-all") { method(["POST"]); autoWakeCancelled = true; await engine.sleepAll(); return json(res, 200, { ok: true }); }
     if (p === "/api/downloads") {
       method(["GET"]);
       const dir = path.join(DATA, "downloads");
@@ -471,17 +485,9 @@ const server = createServer(async (req, res) => {
 });
 
 await loadState();
-await engine.init();
-if (state.route.mode !== "blocked") {
-  // Re-prove on boot; accounts stay asleep until a human wakes
-  // them or AUTO_WAKE=1, and only behind a proven route.
-  await applyRoute(normalizeRoute(state.route)).catch((e) => log("route re-prove failed", e.message));
-  if (process.env.MUSE_DECK_AUTO_WAKE === "1" && state.routeProof?.ok)
-    for (const a of state.accounts.slice(0, engine.maxActive))
-      engine.wake(a, proxyUrl, onEvent).catch((e) => log("auto-wake", a.id, e.message));
-}
 for (const signal of ["SIGTERM", "SIGINT"]) {
   process.on(signal, async () => {
+    autoWakeCancelled = true;
     log(`${signal} — sleeping accounts, flushing state`);
     await engine.sleepAll().catch(() => {});
     await engine.stopWireproxy().catch(() => {});
@@ -490,5 +496,31 @@ for (const signal of ["SIGTERM", "SIGINT"]) {
     process.exit(0);
   });
 }
-server.listen(PORT, HOST, () => log(
-  `Muse Deck ${EDITION} headless on http://${HOST}:${PORT} (data ${DATA}, maxActive ${engine.maxActive})`));
+// Listen first, prove after: engine probe + route re-proof can
+// take tens of seconds (Chromium launch, exit-IP fetch), and the
+// old order kept healthz/dashboard dark for all of it — long
+// enough for the LXC installer's health check to roll back a
+// healthy install. Accounts stay asleep and wakes stay refused
+// (routeProof null) until proof lands: fail-closed, just visible.
+await new Promise((resolve) => server.listen(PORT, HOST, resolve));
+log(`Muse Deck ${EDITION} headless on http://${HOST}:${PORT} (data ${DATA}, maxActive ${engine.maxActive})`);
+(async () => {
+  try { await engine.init(); }
+  catch (e) { log("engine init failed", e.message); }
+  finally { engineReadyResolve(); }
+  if (userRouteTouched || state.route.mode === "blocked") return;
+  // Re-prove on boot; accounts stay asleep until a human wakes
+  // them or AUTO_WAKE=1, and only behind a proven route.
+  await applyRoute(normalizeRoute(state.route)).catch((e) => log("route re-prove failed", e.message));
+  if (process.env.MUSE_DECK_AUTO_WAKE !== "1" || !state.routeProof?.ok) return;
+  // Sequential, never parallel: one Chromium launch at a time on
+  // a small host. Re-check proof + cancellation before each wake.
+  const results = await sequentialWake(
+    state.accounts.slice(0, engine.maxActive),
+    // Deleted mid-queue: skip that account, keep waking the rest.
+    async (a) => { if (state.accounts.some((x) => x.id === a.id))
+      await engine.wake(a, proxyUrl, onEvent); },
+    () => !autoWakeCancelled && !!state.routeProof?.ok);
+  for (const r of results)
+    if (!r.ok) log("auto-wake", r.account.id, r.error.message);
+})().catch((e) => log("boot background failed", e.message));

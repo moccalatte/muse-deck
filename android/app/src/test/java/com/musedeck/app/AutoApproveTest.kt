@@ -2,7 +2,9 @@ package com.musedeck.app
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -527,6 +529,9 @@ class AutoApproveTest {
     @Test
     fun scriptsCarryTheGuards() {
         val init = autoApproveInitScript(enabledSeed = false)
+        // Memoized per seed: same instance, never the other.
+        assertSame(init, autoApproveInitScript(enabledSeed = false))
+        assertNotSame(init, autoApproveInitScript(enabledSeed = true))
         assertTrue(init.contains("MuseDeckApprove.report"))
         assertTrue(init.contains("role=\"log\""))
         assertTrue(init.contains("var seed = false"))

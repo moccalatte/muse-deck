@@ -1343,3 +1343,24 @@ touched and critical surfaces. Verify note:
   FileChooserTest gallery + stagedName. Physical gallery
   open + upload on a real phone remains UNPROVEN until
   canary; CI/emulator are not proof.
+
+## 2027-01-02 lazy roomchat: first ding loaded the whole chunk
+
+- Found by the adversarial verifier pass over the lighter
+  batch, before commit. The lazy split kept roomchat.ts
+  (~148 kB chunk) unloaded for users with no saved room, but
+  the notification chime and the diagnostics copy still lived
+  inside it: the first notification ding (or one diagnostics
+  copy) fetched + initialised the whole chunk and started its
+  polling, negating the runtime saving for exactly the users
+  it targeted. Initial bundle was still -27%, so size checks
+  alone called it done; why-missed: the charter measured the
+  bundle, not what a routine event loads at runtime.
+- Fix: chime (specs, choice, player) and the honest clipboard
+  helper moved to the small always-loaded roomchat-lazy.ts;
+  roomchat.ts imports + re-exports them, main.ts calls them
+  directly. Regression: tests/lazy-roomchat.test.mjs pins
+  that main never reaches chime/copy through the lazy module
+  and the chime definition does not move back into the chunk;
+  the 19 transpile-one-file harnesses now also transpile
+  roomchat-lazy.ts.

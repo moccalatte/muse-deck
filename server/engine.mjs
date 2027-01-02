@@ -7,7 +7,8 @@ import { mkdir, writeFile, readdir, stat, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { decideCard, cardFingerprint, parseUsage, safeDownloadName, VideoTracker, buildWireproxyConf } from "./lib.mjs";
+import { decideCard, cardFingerprint, parseUsage, safeDownloadName, VideoTracker, buildWireproxyConf,
+  scanOffsetMs, usageProbeDue } from "./lib.mjs";
 
 export function proxyOption(url) {
   const u = new URL(url);
@@ -17,7 +18,11 @@ export function proxyOption(url) {
   if (u.password) opt.password = decodeURIComponent(u.password);
   return opt;
 }
-const FINDER = `(() => {
+/** Approval-card finder script. `needUsage` gates the whole-body
+ *  innerText read (the expensive part on a small host): it only
+ *  runs on a due usage/settings probe, never on ordinary scans. */
+export function finderSource(needUsage) {
+  return `(() => {
   const out = [];
   const seen = new Set();
   const roots = [...document.querySelectorAll('[data-testid="hatch-inline-approval-card"]')];
@@ -52,11 +57,12 @@ const FINDER = `(() => {
       }
     }
   }
-  const body = document.body ? document.body.innerText : '';
+  const body = ${needUsage ? "(document.body ? document.body.innerText : '')" : "''"};
   const videos = [...document.querySelectorAll('video')].map(v => ({ seconds: Number.isFinite(v.duration) ? v.duration : null }));
   return { cards: out.slice(-20), usageText: body.slice(0, 20000), videos: videos.slice(0, 200), path: location.pathname,
     url: location.href, title: document.title };
 })()`;
+}
 
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -99,6 +105,7 @@ export class Engine {
     this.contexts = new Map(); // id -> entry (launching/awake/closing)
     this.clicked = new Map(); this.generation = 0;
     this.sleepAllPromise = null; // wake waits out an in-flight sleep-all
+    this.scanSeq = 0; // stagger phase for per-account scan timers
     this.wireproxy = null;
     this.wireproxyChain = Promise.resolve(); // serialises start/stop
     this.playwright = playwright === undefined ? null : playwright;
@@ -271,7 +278,8 @@ export class Engine {
       throw new Error(`active-account cap reached (${this.maxActive}) — sleep one first (small-host guard)`);
     const generation = this.generation;
     const entry = { context: null, page: null, pages: [], account, state: "launching",
-      cancelled: false, timer: null, videos: new VideoTracker(), launchPromise: null,
+      cancelled: false, timer: null, scanDelay: null, scanBusy: false, lastUsageAt: 0,
+      videos: new VideoTracker(), launchPromise: null,
       done: null, doneResolve: null };
     entry.done = new Promise((r) => { entry.doneResolve = r; });
     this.contexts.set(account.id, entry); // reserve synchronously: cap + race guard
@@ -291,7 +299,7 @@ export class Engine {
       entry.pages = [launched.page]; entry.state = "awake";
       const { context, page } = launched;
       context.on("close", () => {
-        clearInterval(entry.timer);
+        clearInterval(entry.timer); clearTimeout(entry.scanDelay);
         // Spontaneous close frees the profile; a sleep-owned
         // close is removed by sleep() once it has fully waited.
         if (entry.state !== "closing") this.#removeEntry(account.id, entry);
@@ -342,8 +350,16 @@ export class Engine {
       await page.goto("https://muse.ai/", { waitUntil: "domcontentloaded", timeout: 60000 })
         .catch((e) => onEvent({ type: "nav-error", accountId: account.id, error: e.message }));
       if (entry.cancelled || this.contexts.get(account.id) !== entry) return; // slept during nav
-      entry.timer = setInterval(() => this.scan(entry, onEvent).catch(() => {}), 2000);
-      this.scan(entry, onEvent).catch(() => {});
+      // Stagger scan phases across accounts: aligned 2s timers
+      // made every awake Chromium evaluate on the same tick.
+      const startScans = () => {
+        if (entry.cancelled || this.contexts.get(account.id) !== entry) return;
+        entry.timer = setInterval(() => this.scan(entry, onEvent).catch(() => {}), 2000);
+        this.scan(entry, onEvent).catch(() => {});
+      };
+      const offset = scanOffsetMs(this.scanSeq++);
+      if (offset === 0) startScans();
+      else entry.scanDelay = setTimeout(startScans, offset);
     })();
     return entry.launchPromise;
   }
@@ -357,12 +373,24 @@ export class Engine {
   }
   async scan(entry, onEvent) {
     const { page, account } = entry;
-    if (!page || entry.state !== "awake" || page.isClosed()) return;
+    // In-flight guard: a scan slower than the 2s tick (loaded
+    // 1-vCPU host) must skip ticks, never pile up overlapping
+    // evaluates competing with the approval click itself.
+    if (!page || entry.state !== "awake" || page.isClosed() || entry.scanBusy) return;
+    entry.scanBusy = true;
+    try {
     const host = (() => { try { return new URL(page.url()).hostname; } catch { return ""; } })();
     if (!/(^|\.)muse\.ai$/.test(host)) return; // never click off Muse
-    const found = await page.evaluate(FINDER).catch(() => null);
+    const probeUsage = usageProbeDue(page.url(), entry.lastUsageAt);
+    // Bounded evaluate: a wedged page must not wedge the guard
+    // forever; the next tick retries (zombie evaluate is ignored).
+    const found = await Promise.race([
+      page.evaluate(finderSource(probeUsage)).catch(() => null),
+      new Promise((r) => setTimeout(() => r(null), 10000).unref?.()),
+    ]);
     if (!found) return;
-    const usage = /usage|settings/i.test(found.url) ? parseUsage(found.usageText) : { weeklyLeftPct: null, bonus: null };
+    if (probeUsage) entry.lastUsageAt = Date.now(); // only a landed probe starts the gate
+    const usage = probeUsage ? parseUsage(found.usageText) : { weeklyLeftPct: null, bonus: null };
     if (usage.weeklyLeftPct !== null || usage.bonus)
       onEvent({ type: "usage", accountId: account.id, ...usage });
     // Video ledger: per-chat baseline + settle + flood caps
@@ -410,6 +438,7 @@ export class Engine {
         summary: card.text.slice(0, 240), at: Date.now() });
       if (!clicked) this.clicked.set(fp, Date.now() - 590000); // retry soon, not every scan
     }
+    } finally { entry.scanBusy = false; }
   }
 
 
@@ -424,7 +453,7 @@ export class Engine {
     const wasLaunching = entry.state === "launching";
     entry.cancelled = true;
     entry.state = "closing"; // entry stays until close completes
-    clearInterval(entry.timer);
+    clearInterval(entry.timer); clearTimeout(entry.scanDelay);
     try {
       if (wasLaunching) {
         await entry.launchPromise.catch(() => {}); // launch closes itself when cancelled

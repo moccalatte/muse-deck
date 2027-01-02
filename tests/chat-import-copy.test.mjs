@@ -23,9 +23,11 @@ const transpile = (rel) => ts.transpileModule(
 ).outputText;
 writeFileSync(join(dir, "tauri-stub.mjs"), "export const invoke = async () => null;\n");
 writeFileSync(join(dir, "i18n.mjs"), transpile("src/i18n.ts"));
+writeFileSync(join(dir, "roomchat-lazy.mjs"), transpile("src/roomchat-lazy.ts"));
 writeFileSync(join(dir, "roomchat.mjs"), transpile("src/roomchat.ts")
   .replace('from "@tauri-apps/api/core"', 'from "./tauri-stub.mjs"')
-  .replace('from "./i18n"', 'from "./i18n.mjs"'));
+  .replace('from "./i18n"', 'from "./i18n.mjs"')
+  .replaceAll('from "./roomchat-lazy"', 'from "./roomchat-lazy.mjs"'));
 const rc = await import(pathToFileURL(join(dir, "roomchat.mjs")).href);
 let passed = 0; const ok = (l) => console.log(`PASS ${++passed} ${l}`);
 

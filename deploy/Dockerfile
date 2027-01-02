@@ -4,7 +4,8 @@
 ARG EDITION=slim
 FROM node:22-bookworm-slim AS base
 ENV MUSE_DECK_DATA=/data HOST=0.0.0.0 PORT=8787 \
-    CHROMIUM_PATH=/usr/bin/chromium NODE_ENV=production
+    CHROMIUM_PATH=/usr/bin/chromium NODE_ENV=production \
+    MUSE_DECK_MAX_ACTIVE=3
 # wireproxy pinned + SHA-256 verified (same pins as
 # scripts/fetch-wireproxy.mjs, upstream windtf/wireproxy v1.1.3).
 # An unverified download here would run with the user's VPN keys.
@@ -22,16 +23,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && tar -xzf /tmp/wireproxy.tar.gz -C /usr/local/bin wireproxy \
     && chmod 755 /usr/local/bin/wireproxy \
     && rm /tmp/wireproxy.tar.gz && apt-get purge -y curl \
-    && rm -rf /var/lib/apt/lists/*
+    && apt-get clean && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb
 WORKDIR /app
 COPY server/package.json server/package-lock.json ./
-RUN npm ci --omit=dev --no-audit --no-fund
-COPY server/ ./
+RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
+# Explicit file list, never COPY server/ wholesale: stray local
+# files (data, logs, profiles, a hand-edited extra module) must
+# not ride into the published image.
+COPY server/server.mjs server/engine.mjs server/lib.mjs ./
+COPY server/public/ ./public/
 RUN mkdir -p /data && chown -R node:node /app /data && chmod 700 /data
 USER node
 VOLUME /data
 EXPOSE 8787
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s \
   CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||8787)+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 ENTRYPOINT ["dumb-init","--"]
 CMD ["node","server.mjs"]
@@ -41,6 +46,8 @@ ENV MUSE_DECK_EDITION=slim
 
 FROM base AS full
 ENV MUSE_DECK_EDITION=full
-COPY --chown=node:node roomchat/ /app/roomchat-full/
+# Agent + schema only: e2e tests/__pycache__ stay out of the image.
+COPY --chown=node:node roomchat/agent/ /app/roomchat-full/agent/
+COPY --chown=node:node roomchat/supabase/ /app/roomchat-full/supabase/
 
 FROM ${EDITION} AS final

@@ -26,10 +26,21 @@ roomchat sources.
 ## Sizing (honest)
 
 Each awake account is one Chromium context, roughly
-150–300 MB RAM. On **1 vCPU / 2 GB**: about **3–5 awake
-accounts** (default cap `MUSE_DECK_MAX_ACTIVE=4`); the rest
-sleep and wake in rotation. Sleeping accounts cost ~0 RAM;
-their logins stay in the profile dir on disk.
+150–300 MB RAM. On **1 vCPU / 2 GB** the shipped deploy
+defaults (Docker image, compose, LXC installer) cap awake
+accounts at **3** (`MUSE_DECK_MAX_ACTIVE=3`); the rest sleep
+and wake in rotation. Raise the env on a bigger host.
+Sleeping accounts cost ~0 RAM; their logins stay in the
+profile dir on disk.
+
+Small-host guards, all on by default: approval scans are
+staggered across accounts (never every Chromium evaluating on
+the same 2-second tick), a scan slower than its tick skips
+ticks instead of piling up, the expensive whole-page usage
+read only runs on usage/settings pages at most once per
+30 seconds per account, and boot auto-wake launches accounts
+**one at a time** instead of spiking RAM/CPU with parallel
+Chromium starts.
 
 ## Docker
 
@@ -71,7 +82,8 @@ EDITION=slim MUSE_DECK_ADMIN_TOKEN="$(openssl rand -hex 24)" \
 
 Installs Node (≥18) + Chromium + checksum-pinned wireproxy
 (so the WireGuard route works on LXC too), a `musedeck`
-system user, and a systemd unit capped at 2 GB / 1 CPU.
+system user, and a systemd unit capped at 2 GB / 1 CPU with
+`MUSE_DECK_MAX_ACTIVE=3`.
 The script resolves paths from its own location, so it can
 be run from any directory; `MUSE_DECK_LXC_DRY_RUN=1` prints
 the plan and changes nothing. `MUSE_DECK_AUTO_WAKE=1`
@@ -97,6 +109,14 @@ later, every account is put to sleep rather than leaking on
 the direct IP. Timezone/locale presented to Muse default to
 UTC + en-US, never the host's. WebRTC is disabled in-page so
 UDP cannot bypass the proxy.
+
+Boot is **listen-first, still fail-closed**: the dashboard and
+`GET /healthz` answer immediately, while the engine probe and
+route re-proof run in the background. Until proof lands,
+accounts stay asleep and wake requests are refused — a green
+health check means "dashboard up", not "route proven" (the
+dashboard shows the proof state). Changing the route or
+sleeping all accounts cancels any pending boot auto-wake.
 
 ## Login
 
@@ -127,6 +147,17 @@ password; anyone with it is logged in as you.
 - `GET /healthz` answers `{ok, edition}` without auth for
   container/systemd health checks; everything else needs the
   admin token.
+- Logs rotate: compose caps each service at 3 × 10 MB
+  (`json-file`); the bare `docker run` form needs
+  `--log-opt max-size=10m --log-opt max-file=3` for the same
+  cap. On LXC/systemd the unit rate-limits journal spam;
+  journal size itself is system-wide — set `SystemMaxUse=`
+  in `/etc/systemd/journald.conf` (e.g. `200M`) and restart
+  `systemd-journald` to bound it.
+- The image carries only the server files it runs (explicit
+  copy list; Full adds roomchat agent + schema, no e2e tests),
+  so stray local data/logs in `server/` cannot ride into a
+  published image.
 
 ## Limits, honestly
 
@@ -150,9 +181,12 @@ Headless = tanpa GUI/display. Akun jalan di Chromium headless
 di VPS/LXC/container, kamu kendalikan dari dashboard web
 ringan di browser. Auto-approve ALL jalan terus selama akun
 bangun. Slim membuang roomchat/projek/broadcast/prompt
-library; Full mempertahankannya. Spek 1c2g realistis 3–5 akun
-bangun (cap bawaan 4), sisanya tidur bergantian. Rute
-fail-closed: akun tidak memuat apa pun sebelum IP keluar
-terbukti lewat VPN/proxy; bukti hilang = semua akun
-ditidurkan, tidak bocor ke IP asli. Dashboard wajib token
-admin; ikat localhost + reverse proxy TLS untuk akses jauh.
+library; Full mempertahankannya. Spek 1c2g cap bawaan deploy 3 akun
+bangun, sisanya tidur bergantian; scan approval di-stagger,
+auto-wake boot satu-satu, log ter-rotate. Boot listen-first:
+dashboard/healthz langsung menjawab, tapi akun tetap tidur
+dan wake ditolak sampai rute terbukti (fail-closed). Rute:
+akun tidak memuat apa pun sebelum IP keluar terbukti lewat
+VPN/proxy; bukti hilang = semua akun ditidurkan, tidak bocor
+ke IP asli. Dashboard wajib token admin; ikat localhost +
+reverse proxy TLS untuk akses jauh.

@@ -17,9 +17,11 @@ const transpilePure = (rel) => ts.transpileModule(read(rel),
   { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
 writeFileSync(join(pureDir, "tauri-stub.mjs"), "export const invoke = async () => null;\n");
 writeFileSync(join(pureDir, "i18n.mjs"), transpilePure("src/i18n.ts"));
+writeFileSync(join(pureDir, "roomchat-lazy.mjs"), transpilePure("src/roomchat-lazy.ts"));
 writeFileSync(join(pureDir, "roomchat.mjs"), transpilePure("src/roomchat.ts")
   .replace('from "@tauri-apps/api/core"', 'from "./tauri-stub.mjs"')
-  .replace('from "./i18n"', 'from "./i18n.mjs"'));
+  .replace('from "./i18n"', 'from "./i18n.mjs"')
+  .replaceAll('from "./roomchat-lazy"', 'from "./roomchat-lazy.mjs"'));
 globalThis.document = { documentElement: {}, querySelectorAll: () => [] };
 const N = await import(pathToFileURL(join(pureDir, "roomchat.mjs")).href);
 const NOW = Date.parse("2027-01-01T12:00:00Z");

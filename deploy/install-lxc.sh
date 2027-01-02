@@ -29,7 +29,7 @@ if [ "${MUSE_DECK_LXC_DRY_RUN:-}" = "1" ]; then
   echo "dry-run: would apt-install nodejs npm chromium fonts-noto-core ca-certificates curl"
   echo "dry-run: would install wireproxy v1.1.3 ($WP_ARCH, sha256 $WP_SHA) to /usr/local/bin/wireproxy"
   echo "dry-run: would stage $REPO_ROOT/server beside /opt/muse-deck/server (npm ci from lockfile), swap atomically, restart + health-check, roll back on failure"
-  [ "$EDITION" = "full" ] && echo "dry-run: would copy $REPO_ROOT/roomchat -> staged server/roomchat-full"
+  [ "$EDITION" = "full" ] && echo "dry-run: would copy $REPO_ROOT/roomchat (agent+supabase only) -> staged server/roomchat-full"
   echo "dry-run: would write /etc/muse-deck-server.env (0600) + systemd unit, enable + restart"
   exit 0
 fi
@@ -67,8 +67,12 @@ STAGE="/opt/muse-deck/.server.new.$$"
 OLD="/opt/muse-deck/.server.old.$$"
 rm -rf "$STAGE" "$OLD"
 cp -r "$REPO_ROOT/server" "$STAGE"
-rm -rf "$STAGE/node_modules"
-[ "$EDITION" = "full" ] && cp -r "$REPO_ROOT/roomchat" "$STAGE/roomchat-full" || true
+# Stage hygiene: local deps/data/logs never ride into the install.
+rm -rf "$STAGE/node_modules" "$STAGE/data-server" "$STAGE"/data-* "$STAGE"/*.log
+if [ "$EDITION" = "full" ]; then
+  mkdir -p "$STAGE/roomchat-full"
+  cp -r "$REPO_ROOT/roomchat/agent" "$REPO_ROOT/roomchat/supabase" "$STAGE/roomchat-full/"
+fi
 if ! (cd "$STAGE" && npm ci --omit=dev --no-audit --no-fund); then
   rm -rf "$STAGE"
   echo "npm ci failed in staging — live server untouched" >&2
@@ -79,7 +83,7 @@ cat > /etc/muse-deck-server.env <<ENV
 MUSE_DECK_EDITION=$EDITION
 MUSE_DECK_ADMIN_TOKEN=$MUSE_DECK_ADMIN_TOKEN
 MUSE_DECK_DATA=/var/lib/muse-deck
-MUSE_DECK_MAX_ACTIVE=4
+MUSE_DECK_MAX_ACTIVE=3
 MUSE_DECK_AUTO_WAKE=1
 HOST=127.0.0.1
 PORT=8787

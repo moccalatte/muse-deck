@@ -28,6 +28,12 @@ android {
         targetSdk = 35
         versionCode = 30
         versionName = "0.5.8"
+        // UI text is hardcoded English / Bahasa Indonesia
+        // (UiLanguage); the app ships no localized resources of
+        // its own. Without this, library AARs (appcompat, work,
+        // webkit) pack ~80 locales of strings nobody can select.
+        // "in" is the legacy AAPT code for Indonesian.
+        resConfigs("en", "in")
     }
 
     signingConfigs {

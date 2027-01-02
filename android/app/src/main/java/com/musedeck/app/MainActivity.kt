@@ -2537,6 +2537,13 @@ class MainActivity : AppCompatActivity() {
             else pauseWebView(web)
         }
         popupWebView?.let { resumeWebView(it) }
+        // Timer halaman yang dibekukan di latar jalan lagi —
+        // kecuali rute masih terblokir (syncPageTimers yang
+        // memutuskan, bukan resume membabi buta).
+        if (mainUiStarted) {
+            syncPageTimers()
+            armBackgroundTimers()
+        }
         // Tombol Stop di notifikasi bisa mematikan keep-alive
         // selagi aplikasi di latar: samakan switch + hidupkan
         // lagi service yang dibunuh OEM selagi toggle masih on
@@ -2579,23 +2586,24 @@ class MainActivity : AppCompatActivity() {
         // RoomNotifyEngine.
         activeRoomPage?.stopPolling()
         // Aplikasi ke latar: semua WebView pause (animasi/
-        // geolokasi/media latar berhenti). Catatan jujur:
-        // WebView.onPause tidak menghentikan timer JS halaman —
-        // pauseTimers() itu global dan akan membekukan akun
-        // aktif juga, jadi tidak dipakai.
+        // geolokasi/media latar berhenti). WebView.onPause
+        // tidak menghentikan timer JS halaman, jadi tanpa
+        // keep-alive timer global ikut dibekukan
+        // (syncPageTimers) — di latar tidak ada akun aktif
+        // yang ikut membeku, semua memang tidak terlihat.
         // Keep-alive ON adalah pengecualian yang disengaja:
         // semua akun bangun di-resume supaya halaman + scan
         // auto-approve benar-benar jalan di latar (biaya
         // baterai/RAM dinyatakan di Setelan + tour). Popup
         // login tidak pernah ikut.
-        if (::store.isInitialized && store.keepAliveEnabled &&
-            KeepAliveService.running && !KeepAliveRuntime.stopped
-        ) {
+        if (keepAliveActive()) {
             for (web in webViews.values) resumeWebView(web)
         } else {
             for (web in webViews.values) pauseWebView(web)
+            disarmBackgroundTimers()
         }
         popupWebView?.let { pauseWebView(it) }
+        if (mainUiStarted) syncPageTimers()
         super.onPause()
     }
 
@@ -2605,6 +2613,63 @@ class MainActivity : AppCompatActivity() {
 
     private fun resumeWebView(web: WebView) {
         if (pausedWebViews.remove(web)) web.onResume()
+    }
+
+    /** Keep-alive benar-benar menjaga halaman di latar. */
+    private fun keepAliveActive(): Boolean =
+        ::store.isInitialized && store.keepAliveEnabled &&
+            KeepAliveService.running &&
+            !KeepAliveRuntime.stopped
+
+    /**
+     * Satu-satunya keputusan pause/resume timer JS halaman
+     * (pauseTimers global-proses): jalan hanya di depan atau
+     * latar keep-alive aktif, dan tidak pernah selagi rute
+     * fail-closed terblokir/suspect. Semua situs resume lama
+     * (renderState, configureWebView, monitor) lewat sini —
+     * resume langsung di satu tempat akan menghidupkan lagi
+     * timer latar yang baru dibekukan onPause.
+     */
+    private fun syncPageTimers(fallback: WebView? = null) {
+        // [fallback]: a WebView being configured is not in
+        // the map yet; without it an empty map would leave a
+        // stale global freeze (or thaw) untouched.
+        val timerWebView =
+            webViews.values.firstOrNull() ?: popupWebView
+            ?: fallback ?: return
+        if (pageTimersShouldRun(
+                activityResumed,
+                keepAliveActive(),
+                routeTrafficBlocked()
+            )
+        ) {
+            timerWebView.resumeTimers()
+        } else {
+            timerWebView.pauseTimers()
+        }
+    }
+
+    /**
+     * Timer native berkala (probe radar 15 dtk + watchdog
+     * keep-alive 15 dtk) hanya berguna di depan atau latar
+     * keep-alive. Di latar tanpa keep-alive keduanya berhenti
+     * bangun; onResume / start keep-alive terkonfirmasi
+     * memasangnya lagi. Monitor VPN + tick room TIDAK ikut:
+     * monitor adalah gerbang fail-closed, tick room adalah
+     * notifikasi latar yang memang dijanjikan.
+     */
+    private fun armBackgroundTimers() {
+        mainHandler.removeCallbacks(agentProbeRunnable)
+        mainHandler.removeCallbacks(keepAliveScanRunnable)
+        mainHandler.postDelayed(agentProbeRunnable, AGENT_PROBE_MS)
+        mainHandler.postDelayed(
+            keepAliveScanRunnable, KEEPALIVE_SCAN_MS
+        )
+    }
+
+    private fun disarmBackgroundTimers() {
+        mainHandler.removeCallbacks(agentProbeRunnable)
+        mainHandler.removeCallbacks(keepAliveScanRunnable)
     }
 
     /** Lepas dari container + pause: akun latar tidak tampil,
@@ -2986,6 +3051,8 @@ class MainActivity : AppCompatActivity() {
             AppLog.log("keepalive_retained_session_destroyed")
         } else if (!activityResumed) {
             for (web in webViews.values) pauseWebView(web)
+            disarmBackgroundTimers()
+            syncPageTimers()
         }
     }
 
@@ -3036,6 +3103,8 @@ class MainActivity : AppCompatActivity() {
                 syncKeepAliveSwitch()
                 if (!activityResumed) {
                     for (web in webViews.values) resumeWebView(web)
+                    armBackgroundTimers()
+                    syncPageTimers()
                 }
                 if (fromToggle) {
                     toast(
@@ -3070,6 +3139,8 @@ class MainActivity : AppCompatActivity() {
                 syncKeepAliveSwitch()
                 if (!activityResumed) {
                     for (web in webViews.values) pauseWebView(web)
+                    disarmBackgroundTimers()
+                    syncPageTimers()
                 }
                 toast(
                     s(
@@ -5167,6 +5238,10 @@ class MainActivity : AppCompatActivity() {
         private var roomsDecryptFailed: Boolean = false
         private var corruptRoomsBlob: String? = null
         private var rooms: MutableList<SavedRoom> = loadSavedRooms()
+        // Last room count the background worker schedule was
+        // synced for; persistAll re-syncs only on a change
+        // (join/leave/delete), not on every draft save.
+        private var workerSyncedRoomCount: Int = -1
         private var sharedUrl: String = prefs.getString("url", "").orEmpty()
         private var sharedAnon: String = prefs.getString("anon", "").orEmpty()
 
@@ -5718,6 +5793,14 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             editor.apply()
+            // First room joined -> schedule the background
+            // check; last room removed -> cancel it. The
+            // in-memory prefs update above is already visible
+            // to syncSchedule's read in this process.
+            if (rooms.size != workerSyncedRoomCount) {
+                workerSyncedRoomCount = rooms.size
+                RoomNotifyWorker.syncSchedule(this@MainActivity)
+            }
         }
 
         private fun currentRoom(): SavedRoom? =
@@ -20560,10 +20643,12 @@ class MainActivity : AppCompatActivity() {
             displayZoomControls = false
         }
         applyDarkening(web)
-        // Timers are process-global (see renderState): a WebView
-        // created after the last one was destroyed while blocked
-        // must not inherit the freeze once the route is proven.
-        if (!routeTrafficBlocked()) web.resumeTimers()
+        // Timers are process-global (see syncPageTimers): a
+        // WebView created after the last one was destroyed
+        // while blocked must not inherit the freeze once the
+        // route is proven — and one created in the background
+        // without keep-alive must not thaw the others.
+        syncPageTimers(fallback = web)
         web.webViewClient = DeckWebViewClient(accountId, isPopup)
         web.webChromeClient = DeckWebChromeClient(accountId, isPopup)
         web.setDownloadListener(DeckDownloadListener(accountId))
@@ -27269,12 +27354,14 @@ class MainActivity : AppCompatActivity() {
                                 monitorSuspect = false
                                 runOnUiThread {
                                     if (monitorGeneration ==
-                                            generation &&
-                                        !routeTrafficBlocked()
+                                            generation
                                     ) {
-                                        (webViews.values.firstOrNull()
-                                            ?: popupWebView)
-                                            ?.resumeTimers()
+                                        // Proof releases the
+                                        // freeze only where
+                                        // timers may run at
+                                        // all (foreground /
+                                        // keep-alive).
+                                        syncPageTimers()
                                     }
                                 }
                             }
@@ -30696,14 +30783,10 @@ class MainActivity : AppCompatActivity() {
         // together, and resume together once the route is
         // proven (or direct is explicitly chosen). The leak
         // probe is skipped while blocked for the same reason.
-        val timerWebView = webViews.values.firstOrNull() ?: popupWebView
-        if (timerWebView != null) {
-            if (routeTrafficBlocked()) {
-                timerWebView.pauseTimers()
-            } else {
-                timerWebView.resumeTimers()
-            }
-        }
+        // Background without keep-alive also stays frozen:
+        // the monitor's 45s IpRefresh render must not thaw
+        // hidden pages onPause just froze.
+        syncPageTimers()
         val state = vpnState
         statusText.text = when (state.status) {
             VpnStatus.DIRECT -> s("VPN mati", "VPN off")

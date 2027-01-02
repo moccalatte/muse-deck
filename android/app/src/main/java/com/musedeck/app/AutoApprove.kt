@@ -1244,7 +1244,25 @@ private val BRIDGE_SEND = """
  * tiap toggle. Bendera hanya menggerbangi pemindaian/laporan —
  * Kotlin memeriksa ulang setelan tersimpan sebelum klik apa pun.
  */
-fun autoApproveInitScript(enabledSeed: Boolean): String = """
+// Only two variants exist (seed on/off); build each once
+// instead of re-concatenating the finder core per WebView.
+private val autoApproveInitScriptOn by lazy {
+    buildAutoApproveInitScript(enabledSeed = true)
+}
+private val autoApproveInitScriptOff by lazy {
+    buildAutoApproveInitScript(enabledSeed = false)
+}
+
+fun autoApproveInitScript(enabledSeed: Boolean): String =
+    if (enabledSeed) {
+        autoApproveInitScriptOn
+    } else {
+        autoApproveInitScriptOff
+    }
+
+private fun buildAutoApproveInitScript(
+    enabledSeed: Boolean
+): String = """
 (function () {
   if (window.top !== window.self) return;
   if (location.protocol !== 'https:') return;

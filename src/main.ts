@@ -3,9 +3,9 @@ import { listen } from "@tauri-apps/api/event";
 import { PROVIDERS, providerById, providerName } from "./providers";
 import { applyStaticI18n, plainBackendText, plainErrorText, setUiLanguage, t, uiLanguage, type UiLanguage } from "./i18n";
 import {
-  chimeChoiceFromStorage, copyTextToClipboard, initRoomchat, playChime,
-  setAppLocked as setRoomAppLocked,
-} from "./roomchat";
+  chimeChoiceFromStorage, copyTextToClipboard, createLazyLoader,
+  hasSavedRooms, playChime, ROOM_STORE_LS_KEY,
+} from "./roomchat-lazy";
 import { shouldShowWhatsNew, WHATS_NEW_VERSION } from "./whatsnew";
 import {
   accountRowHeightPx, compareVideoSummaries,
@@ -839,6 +839,53 @@ function fail(error: unknown) {
   toast(plainErrorText(error));
 }
 
+// ------------------------------------------------- lazy roomchat
+// roomchat.ts is roughly half the shell bundle. It loads on
+// first need — opening the Room page (or hovering/focusing its
+// rail button) or a room-notification click — EXCEPT that a
+// user with saved
+// rooms is owed background polling for notifications and the
+// unread badge from startup, so main() starts the load
+// immediately (unawaited, off the first-render path) whenever
+// the persisted store holds a room. With no saved room there
+// is nothing to poll and the chunk is never fetched.
+type RoomchatModule = typeof import("./roomchat");
+const roomchatLoader = createLazyLoader<RoomchatModule>(async () => {
+  const mod = await import("./roomchat");
+  // Apply the lock state that accumulated while unloaded
+  // before init can open any overlay behind the lock screen.
+  mod.setAppLocked(appLocked);
+  mod.initRoomchat(
+    () => (snapshot?.accounts ?? []).map((a) => ({
+      ...a, active: a.id === snapshot?.activeAccountId,
+    })),
+    toast,
+    openRoomSideChat,
+  );
+  return mod;
+});
+
+/** Load + init roomchat once. A failed load is reported once
+ *  per attempt where the user asked for it (silent prefetch
+ *  callers pass report=false) and the loader resets, so the
+ *  next Room click retries instead of a dead static page. */
+let roomchatFlightReported: Promise<RoomchatModule> | null = null;
+function ensureRoomchat(report = true): Promise<RoomchatModule> {
+  const flight = roomchatLoader.ensure();
+  if (report && roomchatFlightReported !== flight) {
+    roomchatFlightReported = flight;
+    flight.catch(fail);
+  }
+  return flight;
+}
+
+/** Lock state for room overlays (portaled to <body>): while
+ *  roomchat is unloaded no overlay exists to close, and the
+ *  loader applies the current state before init. */
+function setRoomAppLocked(locked: boolean) {
+  roomchatLoader.peek()?.setAppLocked(locked);
+}
+
 /**
  * Double-click guard for actions where a second click creates a
  * duplicate (alt/SSH profile) or repeats work (update check,
@@ -1041,6 +1088,10 @@ function setPanel(panel: PanelId) {
   // panel (and its height) becomes visible again.
   if (panel === "accounts") renderAccountWindow();
   if (panel === "projects" && snapshot) renderProjectsPage(snapshot);
+  // First Room entry loads + inits the lazy roomchat chunk;
+  // the static page shell is already in index.html, and init
+  // wires it in place. Tour steps land here via setPanel too.
+  if (panel === "room") void ensureRoomchat();
   // Fresh every entry: a download may have finished, or the
   // folder may have changed in Settings, since the last look.
   if (panel === "downloads") void loadDownloads();
@@ -1084,6 +1135,16 @@ function wireRail() {
       }
       showPanel(panel);
     });
+    // Hover/focus on the Room rail button is intent enough to
+    // fetch the lazy chunk, so the click itself feels instant.
+    // A prefetch failure stays silent; the click retries and
+    // reports through setPanel.
+    if (button.dataset.panel === "room") {
+      button.addEventListener("pointerenter",
+        () => void ensureRoomchat(false).catch(() => {}));
+      button.addEventListener("focus",
+        () => void ensureRoomchat(false).catch(() => {}));
+    }
   });
   $("topbar-search").addEventListener("click", () => {
     showPanel("accounts");
@@ -7896,11 +7957,16 @@ async function main() {
   wireDrawer();
   wireRail();
   wireDownloads();
-  initRoomchat(
-    () => (snapshot?.accounts ?? []).map((a) => ({ ...a, active: a.id === snapshot?.activeAccountId })),
-    toast,
-    openRoomSideChat,
-  );
+  // Saved rooms are owed background notification polling from
+  // startup: start the lazy load now, unawaited so first render
+  // never queues behind the chunk. No saved room = no poll is
+  // owed and the chunk stays unfetched until the Room page (or
+  // another trigger) asks for it.
+  let savedRooms = false;
+  try {
+    savedRooms = hasSavedRooms(localStorage.getItem(ROOM_STORE_LS_KEY));
+  } catch { /* storage blocked: Room page load still works */ }
+  if (savedRooms) void ensureRoomchat();
   setPanel("accounts");
   wireOnboarding();
   wireAnnouncement();
@@ -7921,16 +7987,22 @@ async function main() {
     // generated locally; no audio asset and nothing about chat
     // content. Rust only emits this when notifications + sound are
     // both on, and the room page's mute choices gate room messages
-    // before they ever reach Rust.
+    // before they ever reach Rust. The chime lives in the small
+    // always-loaded roomchat-lazy module: a ding must never
+    // fetch + init the whole room chunk for a user with no
+    // saved room.
     playChime(chimeChoiceFromStorage());
   });
   // Clicking a room notification: Rust focused the window and
   // emitted the room key; show the room page and let roomchat open
-  // exactly that room.
+  // exactly that room. Dispatch only after init registered the
+  // listener, or a cold chunk would swallow the click target.
   await listen<string>("room-notification-open", (event) => {
     showPanel("room");
-    document.dispatchEvent(
-      new CustomEvent("musedeck-open-room", { detail: event.payload }));
+    void ensureRoomchat().then(() => {
+      document.dispatchEvent(
+        new CustomEvent("musedeck-open-room", { detail: event.payload }));
+    }).catch(() => { /* ensureRoomchat already reported it */ });
   });
   const initial = await invoke<Snapshot>("get_snapshot");
   render(initial);

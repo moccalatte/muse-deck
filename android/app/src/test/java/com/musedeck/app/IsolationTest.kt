@@ -1,7 +1,10 @@
 package com.musedeck.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -156,6 +159,27 @@ class IsolationTest {
             EffectiveIsolation("Asia/Singapore", "en-SG")
         )
         assertTrue(blocked.contains("var VOICE_ALLOWED = false"))
+    }
+
+    @Test
+    fun `script isolasi dimemoize per masukan`() {
+        val eff = EffectiveIsolation("Asia/Jakarta", "id-ID")
+        val first = isolationScript(eff, voiceAllowed = true)
+        // Same inputs: the cached instance, not a rebuild
+        // (renderState compares against the applied copy).
+        assertSame(
+            first, isolationScript(eff.copy(), voiceAllowed = true)
+        )
+        // Different inputs never serve the cached script.
+        val blocked = isolationScript(eff, voiceAllowed = false)
+        assertNotSame(first, blocked)
+        assertTrue(blocked.contains("var VOICE_ALLOWED = false"))
+        val other = isolationScript(
+            EffectiveIsolation("Asia/Singapore", "en-SG"),
+            voiceAllowed = false
+        )
+        assertTrue(other.contains("'Asia/Singapore'"))
+        assertFalse(other.contains("'Asia/Jakarta'"))
     }
 
     @Test

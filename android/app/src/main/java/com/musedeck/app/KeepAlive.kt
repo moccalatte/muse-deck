@@ -511,6 +511,23 @@ fun retainedRouteAction(
     else -> RetainedRouteAction.RECONNECT_BLOCKED
 }
 
+/**
+ * Whether page JS timers may run at all. pauseTimers() is
+ * process-global, so this is the single decision every
+ * resume site must consult: foreground, or background with
+ * keep-alive actually active (toggle on + service running +
+ * not stopped), and never while the route is fail-closed
+ * blocked/suspect. Background with keep-alive off freezes
+ * timers instead of letting hidden pages burn CPU/battery
+ * on intervals nobody can see.
+ */
+fun pageTimersShouldRun(
+    activityResumed: Boolean,
+    keepAliveActive: Boolean,
+    routeBlocked: Boolean
+): Boolean = !routeBlocked &&
+    (activityResumed || keepAliveActive)
+
 fun shouldWatchdogScan(
     keepAliveEnabled: Boolean,
     serviceRunning: Boolean,

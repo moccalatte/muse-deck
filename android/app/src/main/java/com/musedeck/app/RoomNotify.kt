@@ -46,6 +46,26 @@ fun parseRoomNotifyTone(raw: String?): RoomNotifyTone =
     RoomNotifyTone.entries.firstOrNull { it.name == raw }
         ?: RoomNotifyTone.PREMIUM
 
+/**
+ * Whether the 15-minute background room check is worth
+ * scheduling at all. Zero saved rooms means the worker can
+ * only wake, read prefs, and find nothing — the common case
+ * for users who never joined a room. [roomCount] null means
+ * the saved list could not be read (corrupt/undecryptable):
+ * unknown is not zero, so the worker stays scheduled and
+ * the check itself remains the honest no-op. A global mute
+ * still schedules while a per-room alerting override exists.
+ */
+fun roomNotifyWorkNeeded(
+    globalMode: RoomNotifyMode,
+    hasAlertingOverride: Boolean,
+    roomCount: Int?
+): Boolean {
+    if (roomCount == 0) return false
+    return globalMode != RoomNotifyMode.MUTED ||
+        hasAlertingOverride
+}
+
 fun effectiveRoomNotifyMode(
     global: RoomNotifyMode,
     override: RoomNotifyOverride

@@ -263,7 +263,17 @@ class Store(context: Context) {
             }
             arr.put(obj)
         }
-        prefs.edit().putString(KEY_ACCOUNTS, arr.toString()).commit()
+        val serialized = arr.toString()
+        // Launch (and several render paths) save accounts
+        // unconditionally; a synchronous commit() of identical
+        // bytes is pure flash wear + main-thread stall on
+        // low-end phones. Corrupt stored data never equals the
+        // fresh serialization, so the guard above still
+        // preserves it before this write replaces it.
+        if (prefs.getString(KEY_ACCOUNTS, null) == serialized) {
+            return
+        }
+        prefs.edit().putString(KEY_ACCOUNTS, serialized).commit()
     }
 
     /**

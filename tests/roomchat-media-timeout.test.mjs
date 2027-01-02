@@ -36,9 +36,11 @@ const transpile = (rel) => ts.transpileModule(read(rel), {
 }).outputText;
 writeFileSync(join(dir, "tauri-stub.mjs"), "export const invoke = async () => null;\n");
 writeFileSync(join(dir, "i18n.mjs"), transpile("src/i18n.ts"));
+writeFileSync(join(dir, "roomchat-lazy.mjs"), transpile("src/roomchat-lazy.ts"));
 writeFileSync(join(dir, "roomchat.mjs"), transpile("src/roomchat.ts")
   .replace('from "@tauri-apps/api/core"', 'from "./tauri-stub.mjs"')
-  .replace('from "./i18n"', 'from "./i18n.mjs"'));
+  .replace('from "./i18n"', 'from "./i18n.mjs"')
+  .replaceAll('from "./roomchat-lazy"', 'from "./roomchat-lazy.mjs"'));
 const mod = await import(pathToFileURL(join(dir, "roomchat.mjs")).href);
 
 assert.equal(typeof mod.isRetryableMediaError, "function",

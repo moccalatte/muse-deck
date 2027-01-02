@@ -438,10 +438,50 @@ export function safeDownloadName(raw) {
   return base || "download";
 }
 
-/** Active-account cap for small hosts: 1c2g ≈ 4 awake contexts. */
+/** Active-account cap for small hosts. The shipped deploy
+ *  defaults (Docker/compose/LXC) set 3 for 1 vCPU / 2 GB; the
+ *  bare-node fallback stays 4 so an unset env changes nothing
+ *  for existing non-deploy runs. Raise the env on bigger hosts. */
 export function maxActiveOf(env = process.env) {
   const n = Number(env.MUSE_DECK_MAX_ACTIVE || 4);
   return Number.isFinite(n) ? Math.max(1, Math.min(32, Math.floor(n))) : 4;
+}
+
+/** Scan phase offset (ms) for the Nth woken account: spreads the
+ *  2s auto-approve scans across the interval instead of every
+ *  account evaluating on the same tick (thundering herd on
+ *  1 vCPU). Latency cost is at most one offset, once, at wake. */
+export function scanOffsetMs(seq, intervalMs = 2000) {
+  const slots = 4;
+  const slot = ((Math.floor(seq) % slots) + slots) % slots;
+  return Math.floor((slot * intervalMs) / slots);
+}
+
+/** Usage text is the expensive part of a scan (whole-body
+ *  innerText). It is only readable on usage/settings pages and
+ *  changes slowly, so probe it at most once per interval per
+ *  account; every other scan skips the body read entirely.
+ *  Approval-card scanning is never gated by this. */
+export function usageProbeDue(url, lastAt, now = Date.now(), intervalMs = 30_000) {
+  if (!/usage|settings/i.test(String(url || ""))) return false;
+  return !lastAt || now - lastAt >= intervalMs;
+}
+
+/** Wake accounts one at a time (auto-wake on boot): launching
+ *  every Chromium at once spikes RAM/CPU on a small host and
+ *  can OOM the very accounts it is reviving. A failed wake is
+ *  reported and the next account still gets its turn;
+ *  `shouldContinue` is re-checked before each wake so a route
+ *  change / sleep-all / shutdown stops the queue instead of
+ *  the queue outliving the operator's decision. */
+export async function sequentialWake(accounts, wakeOne, shouldContinue = () => true) {
+  const results = [];
+  for (const account of accounts) {
+    if (!shouldContinue(account)) break;
+    try { await wakeOne(account); results.push({ account, ok: true }); }
+    catch (error) { results.push({ account, ok: false, error }); }
+  }
+  return results;
 }
 
 /** Rate-limit key for a request. Behind the documented TLS

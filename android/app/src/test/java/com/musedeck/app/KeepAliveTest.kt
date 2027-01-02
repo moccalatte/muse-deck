@@ -148,6 +148,19 @@ class KeepAliveTest {
     }
 
     @Test
+    fun `timer halaman hanya jalan di depan atau keep-alive aktif`() {
+        // Depan: jalan tanpa keep-alive.
+        assertTrue(pageTimersShouldRun(true, false, false))
+        // Latar + keep-alive aktif: jalan (auto-approve latar).
+        assertTrue(pageTimersShouldRun(false, true, false))
+        // Latar tanpa keep-alive: beku, hemat CPU/baterai.
+        assertFalse(pageTimersShouldRun(false, false, false))
+        // Rute terblokir selalu beku, di mana pun.
+        assertFalse(pageTimersShouldRun(true, true, true))
+        assertFalse(pageTimersShouldRun(false, true, true))
+    }
+
+    @Test
     fun `script watchdog memanggil scan halaman dengan aman`() {
         assertEquals(
             "if(window.__museDeckAutoApproveScan)" +

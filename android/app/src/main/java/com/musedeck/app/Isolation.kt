@@ -324,9 +324,39 @@ val COMMON_LANGUAGES = listOf(
  *   selain itu RTCPeerConnection diblokir. Default voiceAllowed
  *   false = fail-closed untuk pemanggil yang lupa menghitung rute.
  */
+// One-entry memo: renderState() -> refreshIsolation() rebuilds
+// this ~60KB string on every state render (the 45s VPN monitor
+// included) only to compare it with the applied copy. The
+// inputs change rarely (profile/settings/route), so caching
+// the last (effective, voiceAllowed) pair turns the steady
+// state into a reference compare. Synchronized: callers are
+// main-thread today, but the cache must never hand out a
+// script built for different inputs if that changes.
+private var isolationScriptCache:
+    Triple<EffectiveIsolation, Boolean, String>? = null
+
 fun isolationScript(
     effective: EffectiveIsolation,
     voiceAllowed: Boolean = false
+): String {
+    synchronized(IsolationScriptCacheLock) {
+        val cached = isolationScriptCache
+        if (cached != null && cached.first == effective &&
+            cached.second == voiceAllowed
+        ) {
+            return cached.third
+        }
+        val built = buildIsolationScript(effective, voiceAllowed)
+        isolationScriptCache = Triple(effective, voiceAllowed, built)
+        return built
+    }
+}
+
+private object IsolationScriptCacheLock
+
+private fun buildIsolationScript(
+    effective: EffectiveIsolation,
+    voiceAllowed: Boolean
 ): String {
     val zone = effective.timeZone?.let { "'${sanitizeZone(it)}'" } ?: "null"
     val lang = effective.language?.let { "'${sanitizeLanguage(it)}'" } ?: "null"

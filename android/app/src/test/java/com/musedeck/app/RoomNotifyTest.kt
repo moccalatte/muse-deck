@@ -25,6 +25,38 @@ class RoomNotifyTest {
     )
 
     @Test
+    fun workerGateSkipsZeroRoomsButNotUnknown() {
+        // No rooms: never schedule, whatever the mode.
+        assertFalse(
+            roomNotifyWorkNeeded(RoomNotifyMode.ALL, false, 0)
+        )
+        assertFalse(
+            roomNotifyWorkNeeded(RoomNotifyMode.ALL, true, 0)
+        )
+        // Rooms exist + alerting mode: schedule.
+        assertTrue(
+            roomNotifyWorkNeeded(RoomNotifyMode.ALL, false, 2)
+        )
+        assertTrue(
+            roomNotifyWorkNeeded(
+                RoomNotifyMode.MENTIONS, false, 1
+            )
+        )
+        // Global mute schedules only for an alerting override.
+        assertFalse(
+            roomNotifyWorkNeeded(RoomNotifyMode.MUTED, false, 2)
+        )
+        assertTrue(
+            roomNotifyWorkNeeded(RoomNotifyMode.MUTED, true, 2)
+        )
+        // Unreadable room list is unknown, not zero: keep the
+        // worker; the check itself no-ops honestly.
+        assertTrue(
+            roomNotifyWorkNeeded(RoomNotifyMode.ALL, false, null)
+        )
+    }
+
+    @Test
     fun modeParsingDefaultsAndEffectiveOverride() {
         assertEquals(
             RoomNotifyMode.ALL, parseRoomNotifyMode(null)
