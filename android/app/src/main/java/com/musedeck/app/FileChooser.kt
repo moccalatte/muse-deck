@@ -1,5 +1,6 @@
 package com.musedeck.app
 
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.os.Build
 import android.provider.MediaStore
@@ -217,6 +218,9 @@ object FileChooser {
         }
     }
 
+    // Photo Picker constants are only touched behind the
+    // sdkInt >= 33 guard below.
+    @SuppressLint("InlinedApi")
     private fun galleryIntent(spec: Spec, sdkInt: Int): Intent {
         val wildcardsOnly = spec.accepts.all {
             it == "image/*" || it == "video/*"
