@@ -150,7 +150,12 @@ class FileChooserTest {
         val long = FileChooser.stagedName(
             "a".repeat(200) + ".mp4", "video/mp4", 0
         )
-        assertTrue(long.length <= 120)
+        assertTrue(long.toByteArray(Charsets.UTF_8).size <= 180)
         assertTrue(long.endsWith(".mp4"))
+        val cjk = FileChooser.stagedName(
+            "画".repeat(200) + ".jpg", "image/jpeg", 0
+        )
+        assertTrue(cjk.toByteArray(Charsets.UTF_8).size <= 180)
+        assertTrue(cjk.endsWith(".jpg"))
     }
 }
